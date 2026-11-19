@@ -8187,31 +8187,36 @@ console.log('\n[A] unit: the interactive terminal row (registry-derived backends
     await sessions.dispose()
   })
 
-  await testAsync('notify on open answers the switch per session, in either direction', async () => {
+  await testAsync('the row switch is a permission gate: open can only mute a session', async () => {
     const fake = fakePty()
     const notices = []
-    let enabled = true
-    const sessions = createTerminalSessions({ subprocess: fake.service }, { notify: (event) => notices.push(event), noticesEnabled: () => enabled, transitionTickMs: 10 })
+    let allowed = false
+    const sessions = createTerminalSessions({ subprocess: fake.service }, { notify: (event) => notices.push(event), noticesEnabled: () => allowed, transitionTickMs: 10 })
     const muted = await sessions.open(sessionRequest('a', { startupWaitMs: 0, quietNoticeMs: 120, maxSessions: 2, notify: false }))
     const loud = await sessions.open(sessionRequest('a', { startupWaitMs: 0, quietNoticeMs: 120, maxSessions: 2, notify: true }))
-    assert.equal(muted.session.notices, false, 'the session remembers what it answered')
+    assert.equal(muted.session.notices, false, 'the session remembers what it asked for')
     assert.equal(loud.session.notices, true)
+    assert.equal(loud.view.notices, false, 'but a closed row switch is not the session\'s to overrule')
     fake.handles[0].output.write('muted\n')
     fake.handles[1].output.write('loud\n')
     await settle(400)
-    enabled = false
+    assert.deepEqual(notices, [], 'notify: true cannot open a gate the row closed')
+    allowed = true
+    const listed = sessions.list('a')
+    assert.equal(listed.find((session) => session.sessionId === loud.session.id).notices, true, 'the row switch is read live, and the resolved answer is what a list row reports')
     fake.handles[0].output.write('muted again\n')
     fake.handles[1].output.write('loud again\n')
-    await settle(400)
+    await settle(500)
+    assert.deepEqual([...new Set(notices.map((notice) => notice.session.id))], [loud.session.id],
+      'once the row allows notices, the muted session stays the only silent one')
     fake.handles[0].exit({ exitCode: 0 })
     fake.handles[1].exit({ exitCode: 0 })
     await settle(300)
-    assert.deepEqual([...new Set(notices.map((notice) => notice.session.id))], [loud.session.id],
-      'an explicit false stays silent while the switch is on, and an explicit true keeps reporting while it is off')
     const causes = notices.map((notice) => notice.cause)
-    assert.equal(causes[0], 'quiet', 'the opted-in session reports while the row switch is still on')
-    assert.ok(causes.includes('burst'), 'and after the switch goes off it still reports its next crossing')
+    assert.ok(causes.includes('quiet'), 'the allowed session reports its crossing')
     assert.ok(causes.includes('exited'), 'and its ending')
+    assert.deepEqual([...new Set(notices.map((notice) => notice.session.id))], [loud.session.id],
+      'the muted session never reports, not even its ending')
     await sessions.dispose()
   })
 
