@@ -1750,13 +1750,39 @@ const EXECUTOR_ROW = EXECUTOR_API
 `
   : ''
 
+// dsh 0.2.3-alpha.3 removed @deepseek-ai/dsh-tool-executor-native: ctx.tools.execute
+// dispatches through a ToolRegistry root the base bundle selects with
+// tool-registry-native, and the tool list comes from ctx.tools.getAll() (the
+// schemas() reader is gone). Mirror that row when the runtime ships the package;
+// the resolve guards keep this fixture valid on the whole engines.dsh range.
+const TOOL_REGISTRY_API = (() => {
+  try {
+    import.meta.resolve('@deepseek-ai/dsh-tool-registry-native')
+    return true
+  } catch {
+    return false
+  }
+})()
+
+const TOOL_REGISTRY_ROW = TOOL_REGISTRY_API
+  ? "- id: tool-registry-native\n  name: '@deepseek-ai/dsh-tool-registry-native'\n\n"
+  : ''
+
+/** Batch execute arrived with the executor row (0.2.2-rc.1) and stayed through the registry refactor (0.2.3-alpha.3). */
+const BATCH_EXECUTE = EXECUTOR_API || TOOL_REGISTRY_API
+
+/** Read the runtime tool list: schemas() up to 0.2.2, getAll() from 0.2.3-alpha.3. */
+function toolSchemas(ctx) {
+  return typeof ctx.tools.getAll === 'function' ? ctx.tools.getAll() : ctx.tools.schemas()
+}
+
 const BASE_ROWS = `${ALPHA2_SERVICE_ROWS}- id: system-prompt
   name: '@deepseek-ai/dsh-system-prompt'
 
 - id: tools
   name: '@deepseek-ai/dsh-tools'
 
-${EXECUTOR_ROW}- id: subprocess
+${TOOL_REGISTRY_ROW}${EXECUTOR_ROW}- id: subprocess
   name: '@deepseek-ai/dsh-subprocess-local'
 
 - id: sandbox
@@ -1883,14 +1909,15 @@ async function assembledPrompt(ctx) {
 
 /**
  * Invoke one tool through `ctx.tools`, adapting to the runtime's execute shape:
- * dsh 0.2.2-rc.1+ takes a batch of ToolCallBlocks and returns one result per call,
- * earlier releases take a single call and execute it directly. Both settle to a
- * ToolExecutionResult, so every assertion below stays shape-agnostic.
+ * dsh 0.2.2-rc.1+ (executor) and 0.2.3-alpha.3+ (tool registry) take a batch of
+ * ToolCallBlocks and return one result per call; earlier releases take a single
+ * call and execute it directly. Both settle to a ToolExecutionResult, so every
+ * assertion below stays shape-agnostic.
  */
 async function callTool(ctx, name, args, options = {}) {
   const callId = options.callId ?? ToolCallId(`audit-${name}-${Math.random().toString(36).slice(2)}`)
   const signal = options.signal ?? new AbortController().signal
-  if (!EXECUTOR_API) return ctx.tools.execute({ signal, callId, name, arguments: args })
+  if (!BATCH_EXECUTE) return ctx.tools.execute({ signal, callId, name, arguments: args })
   const batch = await ctx.tools.execute({
     signal,
     calls: [{ type: 'tool-call', id: callId, name, arguments: JSON.stringify(args) }],
@@ -2976,7 +3003,7 @@ console.log('\n[A] unit + [B] boot: the SSH dialect (remote effects, no local sa
           assert.deepEqual(Object.keys(output).sort(), ['bytes', 'error', 'files', 'ok', 'outsideWorkspace', 'sandbox'])
           // Assert by NAME, not by a parameter proxy: every extra ssh_* tool this row
           // serves must show up here, including the read-only inventory.
-          const sshToolNames = ctx.tools.schemas().map((tool) => tool.name).filter((name) => /^ssh_/.test(name)).sort()
+          const sshToolNames = toolSchemas(ctx).map((tool) => tool.name).filter((name) => /^ssh_/.test(name)).sort()
           assert.deepEqual(sshToolNames, ['ssh_hosts', 'ssh_scp', 'ssh_shell'], 'the host-registry row mounts its shell, transfer and inventory tools')
           // The row still serves the shell tool and the transfer; ssh_hosts reads the
           // same registry and must not be approval-gated (no connection is opened).
@@ -9112,7 +9139,7 @@ console.log('\n[B] boot integration: the terminal row over a REAL PTY (state mus
         'quietMs: 400',
       ]), 'terminal-roundtrip.yml')
       await testAsync('the tool is registered, the shell seat is untouched, and bad arguments are named', async () => {
-        const names = ctx.tools.schemas().map((tool) => tool.name)
+        const names = toolSchemas(ctx).map((tool) => tool.name)
         assert.ok(names.includes('terminal'), 'terminal must be registered: ' + names.join(','))
         assert.ok(ctx.shell !== undefined, 'the terminal row must not contend for the shell seat')
         // Two layers answer here, and both are real: the runtime's own schema
@@ -11815,7 +11842,7 @@ console.log('\n[B] boot integration: default fixture (pinned via probed bash)')
       ctx = await bootFixture(PLUGIN_ROWS(GIT_BASH, KILL_ON_TIMEOUT, KILL_ON_TIMEOUT_WSL), 'default.yml')
     await runTests(ctx, [
       ['boot: tools registered (git_bash, wsl_bash + job tools)', async () => {
-        const names = ctx.tools.schemas().map((t) => t.name)
+        const names = toolSchemas(ctx).map((t) => t.name)
         for (const n of ['git_bash', 'wsl_bash', 'job_output', 'job_kill']) assert.ok(names.includes(n), `missing ${n}`)
       }],
       ['boot: both shell tools declare `description` before `command` (the family section\'s ordering sentence)', async () => {
@@ -11823,7 +11850,7 @@ console.log('\n[B] boot integration: default fixture (pinned via probed bash)')
         // true while the schemas actually declare that order (the SDK projects
         // `properties` in declaration order), so the two are pinned together.
         for (const name of ['git_bash', 'wsl_bash']) {
-          const schema = ctx.tools.schemas().find((candidate) => candidate.name === name)
+          const schema = toolSchemas(ctx).find((candidate) => candidate.name === name)
           assert.deepEqual(Object.keys(schema.parameters.properties).slice(0, 2), ['description', 'command'], name)
           assert.deepEqual(schema.parameters.required.slice(0, 2), ['description', 'command'], name)
         }
@@ -12595,7 +12622,7 @@ console.log('\n[B] boot integration: no job registry — config decides the sche
       await runTests(ctx, [
         ['without a registry the schema still advertises run_in_background', async () => {
           for (const name of ['git_bash', 'wsl_bash']) {
-            const schema = ctx.tools.schemas().find((candidate) => candidate.name === name)
+            const schema = toolSchemas(ctx).find((candidate) => candidate.name === name)
             assert.ok(
               schema.parameters.properties.run_in_background !== undefined,
               `${name}: the parameter follows enableRunInBackground, never a service read at apply time`,
@@ -12672,7 +12699,7 @@ console.log('\n[B] boot integration: REAL cordis.patch.yml applied as overlay pa
     ctx = await bootFixture('', 'patch-overlay.yml', patches)
     await runTests(ctx, [
       ['boot with the shipped cordis.patch.yml: insert + !!js tags accepted', async () => {
-        const names = ctx.tools.schemas().map((t) => t.name)
+        const names = toolSchemas(ctx).map((t) => t.name)
         assert.ok(names.includes('git_bash'))
         // Only git_bash and the interactive terminal row are on by default; the WSL
         // row is opt-in (first-load probing is why), so the tool is absent here.
@@ -12759,7 +12786,7 @@ console.log('\n[B] boot integration: shell prompt section state matrix (one copy
       ctx.systemPrompt.section({ name: 'audit:order-bash', order: ctx.systemPrompt.getSectionOrder('TOOL_BASH'), text: 'audit bash marker' })
       ctx.systemPrompt.section({ name: 'audit:order-pwsh', order: ctx.systemPrompt.getSectionOrder('TOOL_PWSH'), text: 'audit pwsh marker' })
       const { assembly, prompt } = await assembledPrompt(ctx)
-      const schemas = ctx.tools.schemas()
+      const schemas = toolSchemas(ctx)
       const mounted = schemas.filter((s) => SHELL_FAMILY_TOOL_NAMES.includes(s.name))
       const family = assembly.sections.filter((s) => s.name === SHELL_FAMILY_SECTION_NAME)
       const familyText = family[0]?.text ?? ''
@@ -12912,7 +12939,7 @@ console.log('\n[B] boot integration: a subset without the prompt row keeps the g
       bashPath: '${GIT_BASH}'
 `, 'no-prompt-row.yml')
       const { assembly, prompt } = await assembledPrompt(ctx)
-      const git = ctx.tools.schemas().find((schema) => schema.name === 'git_bash')
+      const git = toolSchemas(ctx).find((schema) => schema.name === 'git_bash')
       await runTests(ctx, [
         ['the tool description carries the shared facts itself', async () => {
           assert.ok(git.description.includes(SHELL_EXIT_STATUS_SECTION), 'exit-status guidance')
@@ -12923,7 +12950,7 @@ console.log('\n[B] boot integration: a subset without the prompt row keeps the g
         ['and the whole payload states it exactly once', async () => {
           // Tool descriptions are not prompt sections, so the count that matters
           // spans both: the slim section plus whatever the schemas carry.
-          const corpus = [prompt, ...ctx.tools.schemas().filter((schema) => SHELL_FAMILY_TOOL_NAMES.includes(schema.name)).map((schema) => schema.description)].join('\n')
+          const corpus = [prompt, ...toolSchemas(ctx).filter((schema) => SHELL_FAMILY_TOOL_NAMES.includes(schema.name)).map((schema) => schema.description)].join('\n')
           assert.equal(corpus.split(SHELL_EXIT_STATUS_SECTION).length - 1, 1)
           assert.equal(assembly.sections.filter((section) => section.name === SHELL_FAMILY_SECTION_NAME).length, 0, 'no section without its owning row')
         }],
@@ -13013,7 +13040,7 @@ console.log('\n[B] boot integration: misconfiguration matrices')
 `, 'explicit-bwrap.yml')
     await runTests(ctx3, [
       ['#3: git_bash is unaffected by the wsl sandbox stance', async () => {
-        const names = ctx3.tools.schemas().map((t) => t.name)
+        const names = toolSchemas(ctx3).map((t) => t.name)
         assert.ok(names.includes('git_bash'))
         const text = await execTool(ctx3, 'git_bash', { command: 'echo still-works' })
         assert.match(text, /still-works/)
@@ -13023,7 +13050,7 @@ console.log('\n[B] boot integration: misconfiguration matrices')
           skip('  … skipping explicit-bwrap WSL case: no usable WSL distribution on this host')
           return
         }
-        const names = ctx3.tools.schemas().map((t) => t.name)
+        const names = toolSchemas(ctx3).map((t) => t.name)
         if (!names.includes('wsl_bash')) return // row deactivated loud: bwrap absent in the distro
         const r = await execToolResult(ctx3, 'wsl_bash', { command: 'echo x' })
         // Host with bubblewrap: the explicit stance confines and the command runs.

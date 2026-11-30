@@ -126,11 +126,18 @@ try {
   const alpha2Rows = existsSync(join(runtimeScope, 'dsh-working-directory'))
     ? "- id: fs-sandbox\n  name: '@deepseek-ai/dsh-fs-sandbox'\n\n- id: working-directory\n  name: '@deepseek-ai/dsh-working-directory'\n"
     : ''
+  // dsh 0.2.3-alpha.3 replaced the tool executor package with a ToolRegistry root;
+  // without the row ctx.tools.execute throws ToolRegistryUnavailableError.
+  const toolRegistryRows = existsSync(join(runtimeScope, 'dsh-tool-registry-native'))
+    ? "- id: tool-registry-native\n  name: '@deepseek-ai/dsh-tool-registry-native'\n"
+    : ''
   // Anchored to the placeholder's own line: the template also mentions it in the header
   // comment, and a multi-line replacement there would comment out only its first line
   // and leave the rest as broken YAML (that is exactly how the driver smoke broke once
   // the self-contained install made these rows non-empty).
-  const withRows = template.replace(/^__ALPHA2_SERVICE_ROWS__$/m, alpha2Rows.replace(/\n$/, ''))
+  const withRows = template
+    .replace(/^__ALPHA2_SERVICE_ROWS__$/m, alpha2Rows.replace(/\n$/, ''))
+    .replace(/^__TOOL_REGISTRY_ROWS__$/m, toolRegistryRows.replace(/\n$/, ''))
 
   if (mode === 'audit') {
     runEntry('audit suite', [join(smoke, 'audit.test.mjs')])

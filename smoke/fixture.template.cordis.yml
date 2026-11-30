@@ -8,6 +8,10 @@
 # gitBash.bashPath explicitly. Single-quoted: double quotes would treat
 # backslashes as escape sequences.
 #
+# __TOOL_REGISTRY_ROWS__ is substituted by smoke/prepare.mjs: dsh 0.2.3-alpha.3 removed
+# @deepseek-ai/dsh-tool-executor-native and made ctx.tools.execute dispatch through a
+# ToolRegistry root selected by the tool-registry-native row, or an empty string on
+# runtimes without @deepseek-ai/dsh-tool-registry-native.
 # __ALPHA2_SERVICE_ROWS__ is substituted by smoke/prepare.mjs: the minimal service chain
 # dsh 0.2.1-alpha.2 needs before its own tool-pwsh can activate
 # (fs-sandbox → working-directory → workingDirectory), or an empty string on
@@ -18,6 +22,8 @@ __ALPHA2_SERVICE_ROWS__
 
 - id: tools
   name: '@deepseek-ai/dsh-tools'
+
+__TOOL_REGISTRY_ROWS__
 
 - id: subprocess
   name: '@deepseek-ai/dsh-subprocess-local'

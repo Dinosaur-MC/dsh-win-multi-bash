@@ -20,6 +20,19 @@ import { spawnSync } from 'node:child_process'
 import { boot, resolveConfigPath } from '@deepseek-ai/dsh-app-boot'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 
+/** 0.2.2-rc.1+ ships a tool executor; 0.2.3-alpha.3+ ships a tool registry. Both take a batch. */
+const BATCH_EXECUTE = (() => {
+  for (const pkg of ['@deepseek-ai/dsh-tool-executor-native', '@deepseek-ai/dsh-tool-registry-native']) {
+    try {
+      import.meta.resolve(pkg)
+      return true
+    } catch {
+      // try the next provider package
+    }
+  }
+  return false
+})()
+
 const configPath = process.argv[2]
 if (!configPath) throw new Error('usage: node driver.mjs <fixture.yml>')
 
@@ -37,7 +50,7 @@ const wslUsable = hasUsableWsl()
 
 const ctx = await boot('dsh-win-multi-bash-smoke', resolveConfigPath(configPath, undefined))
 try {
-  const schemas = ctx.tools.schemas()
+  const schemas = typeof ctx.tools.getAll === 'function' ? ctx.tools.getAll() : ctx.tools.schemas()
   const names = schemas.map((t) => t.name).sort()
   const gitBash = schemas.find((t) => t.name === 'git_bash')
   const wslBash = schemas.find((t) => t.name === 'wsl_bash')
@@ -60,12 +73,19 @@ try {
 
   async function runTool(name, command, callId) {
     try {
-      const result = await ctx.tools.execute({
-        signal: new AbortController().signal,
-        callId: ToolCallId(callId),
-        name,
-        arguments: { command, description: `smoke ${name}` },
-      })
+      const signal = new AbortController().signal
+      const id = ToolCallId(callId)
+      let result
+      if (BATCH_EXECUTE) {
+        const batch = await ctx.tools.execute({
+          signal,
+          calls: [{ type: 'tool-call', id, name, arguments: JSON.stringify({ command, description: `smoke ${name}` }) }],
+        })
+        result = batch.results.find((entry) => entry.callId === id)?.result
+      } else {
+        result = await ctx.tools.execute({ signal, callId: id, name, arguments: { command, description: `smoke ${name}` } })
+      }
+      if (result === undefined) throw new Error(`smoke: no settled result for ${name}`)
       const text = result.content
         .filter((block) => block.type === 'text')
         .map((block) => block.text)
