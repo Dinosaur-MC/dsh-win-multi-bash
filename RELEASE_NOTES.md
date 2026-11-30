@@ -1,3 +1,25 @@
+# dsh-win-multi-bash v0.8.2
+
+## New
+
+- **Automatic terminal notices have a master switch.** The `terminal` row gains **Allow automatic notices** (`notices`, default off). It is a permission over every automatic notice this tool sends — the quiet / printing-again state changes and the end-of-session notices — so one switch makes a session silent in both senses.
+- **One session can be muted without touching the row.** `terminal open` accepts `notify`: `false` keeps that session silent while the row allows notices, and `true` only says "do not mute me" — it cannot turn notices on while the row switch is off.
+
+## Improvements
+
+- **The answer that applies is reported.** The `open` result and every `list` row carry `notices`, so a caller sees whether a session will announce itself instead of combining two switches by hand.
+- **The row switch is read live.** A saved change reaches sessions that are already open; while a session is silent nothing is queued, so a notice that would have fired is dropped rather than delivered late.
+
+## Bug fixes
+
+- **The dev gate runs on the 0.2.3 tool registry.** The audit harness now composes `@deepseek-ai/dsh-tool-registry-native` when the runtime ships it, enumerates tools through `getAll`, and drives `execute` with the batch input shape; the shipped plugin needed no change. The same suite reports 693 passed, 0 failed, 2 skipped on 0.2.2-rc.5 and on 0.2.3-alpha.3.
+
+## Compatibility
+
+- No tool, parameter, result shape or existing config key changes. `terminal.notices` is additive and off by default, so an existing profile behaves as it did and needs no migration.
+- Verified on dsh 0.2.2-rc.5, 0.2.3-alpha.2 and 0.2.3-alpha.3: the audit reports 693 passed, 0 failed, 2 skipped on each, and the plugin smoke suite passes 6/6 on alpha.3. One suite covers both tool backends — the 0.2.2 executor row and the 0.2.3 native registry.
+- `engines.dsh` and `engines.node` are unchanged (`>=0.1.7-rc.2 <0.3.0-0` and `^22.19.0 || >=24.0.0`). The development/CI baseline is dsh 0.2.2-rc.5 on Node 24.x; any host inside the declared dsh window still runs the plugin.
+
 # dsh-win-multi-bash v0.8.1
 
 ## New
