@@ -12,6 +12,10 @@
 # @deepseek-ai/dsh-tool-executor-native and made ctx.tools.execute dispatch through a
 # ToolRegistry root selected by the tool-registry-native row, or an empty string on
 # runtimes without @deepseek-ai/dsh-tool-registry-native.
+# __TOOL_EXECUTOR_ROWS__ is substituted by smoke/prepare.mjs: dsh 0.2.2-rc.1
+# separated tool execution from registration, so a fixture that calls
+# ctx.tools.execute mirrors the base bundle tool-executor-native row, or an
+# empty string on runtimes without it.
 # __ALPHA2_SERVICE_ROWS__ is substituted by smoke/prepare.mjs: the minimal service chain
 # dsh 0.2.1-alpha.2 needs before its own tool-pwsh can activate
 # (fs-sandbox → working-directory → workingDirectory), or an empty string on
@@ -24,6 +28,7 @@ __ALPHA2_SERVICE_ROWS__
   name: '@deepseek-ai/dsh-tools'
 
 __TOOL_REGISTRY_ROWS__
+__TOOL_EXECUTOR_ROWS__
 
 - id: subprocess
   name: '@deepseek-ai/dsh-subprocess-local'

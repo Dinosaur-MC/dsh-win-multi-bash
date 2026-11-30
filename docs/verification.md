@@ -10,9 +10,9 @@ The checkout resolves `@deepseek-ai/*` from its own `node_modules`, pinned by `p
 npm ci
 ```
 
-That tree is the exact `0.2.1-rc.2` runtime the gate runs against, so a result does not depend on what the live profile happens to hold. A checkout without it falls back to linking the live profile (the arrangement earlier revisions used); `smoke/prepare.mjs` removes only the links it created.
+That tree is the exact `0.2.2-rc.5` runtime the gate runs against, so a result does not depend on what the live profile happens to hold. A checkout without it falls back to linking the live profile (the arrangement earlier revisions used); `smoke/prepare.mjs` removes only the links it created.
 
-Requires Node `^22.19.0 || >=24.0.0` — the range this package declares and the string the harness's own root `package.json` publishes. The plugin executes inside the dsh host process, so its floor cannot be lower than the host's; the desktop runtime ships Node 24.21.0, which the range admits.
+Requires Node `^22.19.0 || >=24.0.0` — the range this package declares and the string the harness's own root `package.json` publishes. The plugin executes inside the dsh host process, so its floor cannot be lower than the host's; the desktop runtime ships Node 24.22.3, which the range admits. The pinned dsh 0.2.2-rc.5 runtime declares node >=24.9.0, so npm ci on this checkout needs Node 24.9 or newer.
 
 ## `pnpm test` — the driver (a verdict)
 
@@ -42,7 +42,7 @@ The suite also probes the default WSL distribution functionally. When one is mis
 
 ## GitHub Actions
 
-`.github/workflows/ci.yml` runs on `windows-latest` for Node 22.x and 24.x: `npm ci`, the driver smoke, the full audit and `npm pack --dry-run`. Hosted runners have WSL installed without a distribution, so the audit skips the WSL execution cases it cannot run; Git Bash, the PTY/ConPTY path and the rest of the suite are hard gates.
+`.github/workflows/ci.yml` runs on `windows-latest` for Node 24.x (the pinned dsh runtime requires >=24.9.0): `npm ci`, the driver smoke, the full audit and `npm pack --dry-run`. Hosted runners have WSL installed without a distribution, so the audit skips the WSL execution cases it cannot run; Git Bash, the PTY/ConPTY path and the rest of the suite are hard gates.
 
 ## Live SSH round trip (opt-in)
 

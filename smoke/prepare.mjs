@@ -131,6 +131,12 @@ try {
   const toolRegistryRows = existsSync(join(runtimeScope, 'dsh-tool-registry-native'))
     ? "- id: tool-registry-native\n  name: '@deepseek-ai/dsh-tool-registry-native'\n"
     : ''
+  // dsh 0.2.2-rc.1 separated tool execution from tool registration; the base bundle
+  // loads tool-executor-native and ctx.tools.execute takes a batch. Mirror that row
+  // when the runtime ships the package (0.2.3-alpha.3 replaced it with the registry).
+  const toolExecutorRows = existsSync(join(runtimeScope, 'dsh-tool-executor-native'))
+    ? "- id: tool-executor\n  name: '@deepseek-ai/dsh-tool-executor-native'\n"
+    : ''
   // Anchored to the placeholder's own line: the template also mentions it in the header
   // comment, and a multi-line replacement there would comment out only its first line
   // and leave the rest as broken YAML (that is exactly how the driver smoke broke once
@@ -138,6 +144,7 @@ try {
   const withRows = template
     .replace(/^__ALPHA2_SERVICE_ROWS__$/m, alpha2Rows.replace(/\n$/, ''))
     .replace(/^__TOOL_REGISTRY_ROWS__$/m, toolRegistryRows.replace(/\n$/, ''))
+    .replace(/^__TOOL_EXECUTOR_ROWS__$/m, toolExecutorRows.replace(/\n$/, ''))
 
   if (mode === 'audit') {
     runEntry('audit suite', [join(smoke, 'audit.test.mjs')])

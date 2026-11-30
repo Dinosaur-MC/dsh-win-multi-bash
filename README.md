@@ -96,7 +96,7 @@ The detailed documents are in English; this README is the bilingual entry point.
 ## Verification
 
 ```bash
-npm ci                  # once: the pinned 0.2.1-rc.2 dev runtime
+npm ci                  # once: the pinned 0.2.2-rc.5 dev runtime
 pnpm test               # boot a composition; run real commands; a verdict
 pnpm run test:audit     # the full audit suite
 DSH_AUDIT_SSH_HOST=me node smoke/prepare.mjs audit   # optional live SSH
