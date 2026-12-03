@@ -8645,14 +8645,15 @@ console.log('\n[A] unit: the terminal session route (HTTP fence, method, body, d
   await testAsync('requestRejection is called as a METHOD: its `this` is the connection', async () => {
     // The real host method reads `this` (its admission helper). Extracting it before
     // the call makes every real POST throw and answer 400 instead of the fence's code.
+    // This stub carries no `admit`, so the adapter takes the requestRejection branch.
     const connection = {
-      admit: () => 401,
-      requestRejection(req) { return this.admit(req) },
+      code: 401,
+      requestRejection() { return this.code },
     }
     const record = await runRoute(handlerFor({ connection }), { body: '{}' })
-    assert.equal(record.status, 401, 'the fence answered, so `this` reached admit')
+    assert.equal(record.status, 401, 'the fence answered, so `this` reached the connection')
     assert.equal(record.body, 'unauthorized')
-    const allowed = { admit: () => undefined, requestRejection(req) { return this.admit(req) } }
+    const allowed = { code: undefined, requestRejection() { return this.code } }
     const ok = await runRoute(handlerFor({ connection: allowed }), {})
     assert.equal(ok.status, 200)
   })
@@ -9201,6 +9202,12 @@ console.log('\n[B] boot integration: the terminal row over a REAL PTY (state mus
     // The method is called on the connection itself (its admission helpers read `this`).
     const connection = { admit() { return this.rejection === 401 ? { rejection: 401 } : { peer: {} } }, rejection: 401 }
     assert.equal(createRouteAdmission({ connection })({}, undefined), 401)
+    // A malformed answer fails closed instead of being read as admitted.
+    assert.equal(createRouteAdmission({ connection: { admit: () => null } })({}, undefined), 503)
+    assert.equal(createRouteAdmission({ connection: { admit: () => ({ peer: undefined }) } })({}, undefined), 503)
+    assert.equal(createRouteAdmission({ connection: { admit: () => 600 } })({}, undefined), 503)
+    // A null trailing peer is not an admission decision either.
+    assert.equal(createRouteAdmission({})({}, null), 503)
   })
 
   test('the terminal route keeps /win-mb and the ssh route owns /win-mb-ssh', async () => {
@@ -13212,13 +13219,16 @@ console.log('\n[A] unit: repository records (bilingual pair, LF discipline, publ
     // dsh 0.2.3 ships Cordis 4.2, which removed `ctx.root`: reading it throws
     // `cannot get property "root" without inject`. `ctx.get(name)` reads the
     // global service store across fibers on both 4.1 and 4.2, so lib/ may
-    // reach a service only that way.
+    // reach a service only that way. This is a tripwire, not a proof: it sees
+    // dotted and bracketed reads, not an aliased or destructured context; the
+    // registrar cases above (a `root` getter that throws) are the real barrier.
     const walkLib = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
       entry.isDirectory() ? walkLib(join(dir, entry.name)) : [join(dir, entry.name)])
     const offenders = []
+    const accessor = /ctx\s*\??\.\s*root\b|ctx\s*\??\[\s*['"]root['"]\s*\]/
     for (const path of walkLib(join(PLUGIN, 'lib'))) {
       if (!path.endsWith('.js')) continue
-      if (/ctx\s*\??\.\s*root\b/.test(readFileSync(path, 'utf8'))) offenders.push(path.replace(PLUGIN, ''))
+      if (accessor.test(readFileSync(path, 'utf8'))) offenders.push(path.replace(PLUGIN, ''))
     }
     assert.deepEqual(offenders, [], 'lib/ must reach services through ctx.get, never ctx.root')
   })

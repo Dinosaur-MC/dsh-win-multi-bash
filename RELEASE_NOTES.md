@@ -6,11 +6,11 @@
 
 ## Improvements
 
-- **One admission adapter serves both Connection generations.** `lib/web-route-admission.js` resolves a request against the mounted DSH: an admitted peer handed over by the web server allows it, a host that admits in the handler is asked through `connection.admit` (or `connection.requestRejection` on older builds), and a host with neither fails closed — so the routes no longer depend on a method dsh 0.2.3 removed.
+- **One admission adapter serves both Connection generations.** `lib/web-route-admission.js` resolves a request against the mounted DSH: an admitted peer handed over by the web server allows it, a host that admits in the handler is asked through `connection.admit` (or `connection.requestRejection` on builds that predate `admit`), and a host with neither fails closed — so the routes no longer depend on a method dsh 0.2.3 removed.
 
 ## Bug fixes
 
-- **The `/win-mb` and `/win-mb-ssh` routes answer again on dsh 0.2.3.** Both handlers fenced every request with `connection.requestRejection`, which 0.2.3 removed in favour of `admit`; the missing method made the fence answer a bare `503`, so the session header's terminal list and the SSH row's Test connection failed on alpha.2/alpha.3 while the poll retried every 2–5 s. The routes now declare `auth: 'required'` (0.2.3 admits them in the web server and passes the admitted peer to the handler; 0.2.2 ignores the field) and a 0.2.2 host is still fenced through its own admission method.
+- **The `/win-mb` and `/win-mb-ssh` routes answer again on dsh 0.2.3.** Both handlers fenced every request with `connection.requestRejection`, which 0.2.3 removed; the missing method made the fence answer a bare `503`, so the session header's terminal list and the SSH row's Test connection failed on alpha.2/alpha.3 while the poll retried every 2–5 s. A handler now accepts the peer 0.2.3's web server admitted and passed as its trailing argument, and otherwise asks the connection's own admission method (`admit`, then `requestRejection` on builds that predate it); only a host with neither still answers `503`. The routes also declare `auth: 'required'` — the 0.2.3 default and an ignored field on 0.2.2 — so the visible policy matches the check.
 - **Terminal notices reach the agent service on dsh 0.2.3 again.** `notifySessionEnded` and the owner-idle probe looked the `agents` service up through `ctx.root`, which Cordis 4.2 (shipped by dsh 0.2.3) removed: the read threw, the surrounding `catch` swallowed it and every notice was skipped, so the quiet / printing-again and end-of-session notices went silent on alpha.2/alpha.3. The `agents` lookup and the Connection RPC fallback now read the global service store through `ctx.get`, which works on Cordis 4.1 and 4.2.
 
 ## Compatibility
