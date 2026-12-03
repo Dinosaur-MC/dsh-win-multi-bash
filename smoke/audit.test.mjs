@@ -8517,7 +8517,7 @@ console.log('\n[A] unit: the terminal session route (HTTP fence, method, body, d
   })
   const runRoute = async (handler, request = {}) => {
     const { res, record } = makeResponse()
-    await handler(makeRequest(request), res)
+    await handler(makeRequest(request), res, request.peer)
     return record
   }
   const json = (record) => JSON.parse(record.body)
@@ -8543,7 +8543,7 @@ console.log('\n[A] unit: the terminal session route (HTTP fence, method, body, d
     const second = makeServer()
     const warns = []
     const effectDisposers = []
-    const ctx = { effect: (callback) => effectDisposers.push(callback()), root: { get: () => undefined } }
+    const ctx = { effect: (callback) => effectDisposers.push(callback()), get: () => undefined }
     const register = createSessionChannelRegistrar({ ctx, dispatch: async () => ({ ok: true, value: { sessions: [] } }), warn: (message) => warns.push(message) })
     const denies = { admit: () => 401, requestRejection(req) { return this.admit(req) } }
     const allows = { admit: () => undefined, requestRejection(req) { return this.admit(req) } }
@@ -8579,7 +8579,7 @@ console.log('\n[A] unit: the terminal session route (HTTP fence, method, body, d
     }
     const first = makeConnection()
     const second = makeConnection()
-    const ctx = { effect: () => {}, root: { get: () => undefined } }
+    const ctx = { effect: () => {}, get: () => undefined }
     const register = createSessionChannelRegistrar({
       ctx,
       dispatch: async (endpoint) => ({ ok: true, endpoint }),
@@ -8593,14 +8593,53 @@ console.log('\n[A] unit: the terminal session route (HTTP fence, method, body, d
     const result = await second.handler('sessions.list', {})
     assert.deepEqual(result, { ok: true, endpoint: 'sessions.list' })
   })
-  await testAsync('no trust fence is a 503; a rejection is echoed with its own status', async () => {
+
+  await testAsync('a ctx whose root accessor throws still registers the legacy channel (cordis 4.2)', async () => {
+    // Cordis 4.2 (dsh 0.2.3) removed the `root` accessor: reading it throws. The
+    // registrar must reach the global Connection through `ctx.get`, so a host
+    // without a web server keeps its RPC channel instead of registering nothing.
+    const channel = { live: 0, handler: undefined }
+    const connection = { rpc: { handle(_name, handler) { channel.live += 1; channel.handler = handler; return () => { channel.live -= 1 } } } }
+    const ctx = {
+      effect: () => {},
+      get: (name) => (name === 'connection' ? connection : undefined),
+      get root() { throw new Error('cannot get property "root" without inject') },
+    }
+    const register = createSessionChannelRegistrar({ ctx, dispatch: async (endpoint) => ({ ok: true, endpoint }), warn: () => {} })
+    register({})
+    assert.equal(channel.live, 1, 'ctx.get reached the connection without the removed accessor')
+    assert.deepEqual(await channel.handler('sessions.list', {}), { ok: true, endpoint: 'sessions.list' })
+  })
+  await testAsync('no admission at all is a 503; a legacy rejection is echoed with its own status', async () => {
     const bare = await runRoute(handlerFor({}), {})
-    assert.equal(bare.status, 503, 'a host without requestRejection fails closed')
+    assert.equal(bare.status, 503, 'a host without any admission fence fails closed')
     for (const [status, body] of [[401, 'unauthorized'], [403, 'forbidden']]) {
       const record = await runRoute(handlerFor({ connection: { requestRejection: () => status } }), {})
       assert.equal(record.status, status)
       assert.equal(record.body, body)
     }
+    // The same answers arrive as `{ rejection }` from the admission method every
+    // supported build carries, so a host that lost `requestRejection` still fences.
+    for (const [status, body] of [[401, 'unauthorized'], [403, 'forbidden']]) {
+      const record = await runRoute(handlerFor({ connection: { admit: () => ({ rejection: status }) } }), {})
+      assert.equal(record.status, status)
+      assert.equal(record.body, body)
+    }
+    const undecided = await runRoute(handlerFor({ connection: { admit: () => ({}) } }), {})
+    assert.equal(undecided.status, 503, 'an admission answer with neither peer nor rejection fails closed')
+  })
+
+  await testAsync('a host that admits BEFORE the handler (dsh 0.2.3) is served, not 503', async () => {
+    // 0.2.3 removed connection.requestRejection: the web server admits the route
+    // through its `auth` policy and hands the admitted peer to the handler as the
+    // trailing argument. The handler must not re-fence, or every request answers 503.
+    const hostCtx = { connection: { admit: () => ({ peer: { principal: 'desktop' } }) } }
+    const record = await runRoute(handlerFor(hostCtx), { peer: { principal: 'desktop' } })
+    assert.equal(record.status, 200, 'the platform already admitted this request')
+    assert.deepEqual(json(record), { ok: true, value: { sessions: [] } })
+    // The same holds with NO connection at all: the peer is the only evidence needed.
+    const bare = await runRoute(handlerFor({}), { peer: { principal: 'desktop' } })
+    assert.equal(bare.status, 200)
   })
 
   await testAsync('requestRejection is called as a METHOD: its `this` is the connection', async () => {
@@ -8626,6 +8665,9 @@ console.log('\n[A] unit: the terminal session route (HTTP fence, method, body, d
     assert.equal(get.status, 401, 'an unauthenticated GET is refused as unauthorized, not 405')
     const bareGet = await runRoute(handlerFor({}), { method: 'GET' })
     assert.equal(bareGet.status, 503, 'no fence is still 503 before the method check')
+    // An admitted request skips the fence, so the method rule applies normally.
+    const admittedGet = await runRoute(handlerFor({}), { method: 'GET', peer: { principal: 'x' } })
+    assert.equal(admittedGet.status, 405, 'the route is still POST only once admitted')
   })
 
   await testAsync('the route is POST and JSON only: 405 carries Allow, a missing content type is 415', async () => {
@@ -8723,6 +8765,7 @@ console.log('\n[A] unit: the terminal session route (HTTP fence, method, body, d
 console.log('\n[A] unit: the ssh row\'s hosts.test endpoint and the host probe')
 {
   const { createHostsDispatch, createHostsRouteHandler } = await import(libUrl('ssh-shell', 'hosts-route.js'))
+  const { createHostsChannelRegistrar } = await import(libUrl('ssh-shell', 'hosts-route.js'))
   const { probeHost } = await import(libUrl('ssh-shell', 'probe.js'))
   const path = await import('node:path')
   const { mkdirSync, writeFileSync } = await import('node:fs')
@@ -8818,6 +8861,37 @@ console.log('\n[A] unit: the ssh row\'s hosts.test endpoint and the host probe')
     assert.equal(written.status, 200)
     assert.deepEqual(JSON.parse(written.body), { ok: true })
     assert.deepEqual(marked.at(-1), ['call-4', 'once'])
+  })
+
+  await testAsync('an admitted request (dsh 0.2.3, peer as the third argument) is served, not 503', async () => {
+    // The ssh route shares the terminal route's admission contract: 0.2.3 removes
+    // connection.requestRejection and admits the route in the web server instead.
+    const dispatch = createHostsDispatch({ markApprovalScope: () => true })
+    const route = createHostsRouteHandler({ hostCtx: { connection: { admit: () => ({ peer: {} }) } }, dispatch })
+    const written = { status: undefined, body: undefined, headersSent: false }
+    const res = {
+      get headersSent() { return written.headersSent },
+      writeHead(status) { written.status = status; written.headersSent = true },
+      end(body) { if (body !== undefined) written.body = String(body) },
+    }
+    const req = { method: 'POST', url: '/win-mb-ssh/hosts.approvalScope', headers: { 'content-type': 'application/json' }, async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify({ callId: 'call-5', scope: 'once' })) } }
+    await route(req, res, { principal: 'desktop' })
+    assert.equal(written.status, 200)
+    assert.deepEqual(JSON.parse(written.body), { ok: true })
+  })
+
+  await testAsync('the ssh registrar reaches the root connection through ctx.get, not the removed accessor', async () => {
+    const channel = { live: 0, handler: undefined }
+    const connection = { rpc: { handle(_name, handler) { channel.live += 1; channel.handler = handler; return () => { channel.live -= 1 } } } }
+    const ctx = {
+      effect: () => {},
+      get: (name) => (name === 'connection' ? connection : undefined),
+      get root() { throw new Error('cannot get property "root" without inject') },
+    }
+    const register = createHostsChannelRegistrar({ ctx, dispatch: async (endpoint) => ({ ok: true, endpoint }), warn: () => {} })
+    register({})
+    assert.equal(channel.live, 1)
+    assert.deepEqual(await channel.handler('hosts.list', {}), { ok: true, endpoint: 'hosts.list' })
   })
   test('the probe refuses an invalid row and an unreadable key as CONFIG, naming the host', async () => {
     const invalid = await probeHost({ alias: 'bad alias', host: 'h', user: 'u', keyPath: 'k' }, { env: {} })
@@ -9111,6 +9185,24 @@ console.log('\n[B] boot integration: the terminal row over a REAL PTY (state mus
     assert.ok(seen.size > 3, 'the walk must actually follow the terminal row graph')
   })
 
+  await testAsync('the route admission adapter reads both Connection generations', async () => {
+    const { createRouteAdmission } = await import(libUrl('web-route-admission.js'))
+    // An admitted peer (the host answered before the handler) allows the request.
+    assert.equal(createRouteAdmission({})({}, { principal: 'desktop' }), undefined)
+    // `admit` answers `{ peer }` or `{ rejection }`; `requestRejection` answers a bare status.
+    assert.equal(createRouteAdmission({ connection: { admit: () => ({ peer: {} }) } })({}, undefined), undefined)
+    assert.equal(createRouteAdmission({ connection: { admit: () => ({ rejection: 401 }) } })({}, undefined), 401)
+    assert.equal(createRouteAdmission({ connection: { requestRejection: () => 403 } })({}, undefined), 403)
+    // A bare numeric answer (an older stub shape) is a rejection status too.
+    assert.equal(createRouteAdmission({ connection: { admit: () => 401 } })({}, undefined), 401)
+    // No admission method at all, or one that throws, fails closed.
+    assert.equal(createRouteAdmission({})({}, undefined), 503)
+    assert.equal(createRouteAdmission({ connection: { admit: () => { throw new Error('nope') } } })({}, undefined), 503)
+    // The method is called on the connection itself (its admission helpers read `this`).
+    const connection = { admit() { return this.rejection === 401 ? { rejection: 401 } : { peer: {} } }, rejection: 401 }
+    assert.equal(createRouteAdmission({ connection })({}, undefined), 401)
+  })
+
   test('the terminal route keeps /win-mb and the ssh route owns /win-mb-ssh', async () => {
     const { registerHostsRoute, HOSTS_ROUTE_PATH } = await import(libUrl('ssh-shell', 'hosts-route.js'))
     const { registerSessionRoute } = await import(libUrl('tool-bash', 'types', 'terminal.js'))
@@ -9122,8 +9214,10 @@ console.log('\n[B] boot integration: the terminal row over a REAL PTY (state mus
     assert.equal(hosts.length, 1)
     assert.equal(hosts[0].kind, 'prefix')
     assert.equal(hosts[0].path, '/win-mb-ssh')
+    assert.equal(hosts[0].auth, 'required', 'the ssh route asks the host to admit the request')
     assert.equal(terminal.length, 1)
     assert.equal(terminal[0].path, '/win-mb')
+    assert.equal(terminal[0].auth, 'required', 'the terminal route asks the host to admit the request')
     disposeHosts(); disposeTerminal()
   })
   if (GIT_BASH === '') {
@@ -13112,6 +13206,21 @@ console.log('\n[A] unit: repository records (bilingual pair, LF discipline, publ
       const firstCr = bytes.indexOf(0x0d)
       assert.equal(firstCr, -1, `${path.replace(PLUGIN, '')} carries a CR byte at ${firstCr}`)
     }
+  })
+
+  test('no shipped module reads the removed root accessor', () => {
+    // dsh 0.2.3 ships Cordis 4.2, which removed `ctx.root`: reading it throws
+    // `cannot get property "root" without inject`. `ctx.get(name)` reads the
+    // global service store across fibers on both 4.1 and 4.2, so lib/ may
+    // reach a service only that way.
+    const walkLib = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
+      entry.isDirectory() ? walkLib(join(dir, entry.name)) : [join(dir, entry.name)])
+    const offenders = []
+    for (const path of walkLib(join(PLUGIN, 'lib'))) {
+      if (!path.endsWith('.js')) continue
+      if (/ctx\s*\??\.\s*root\b/.test(readFileSync(path, 'utf8'))) offenders.push(path.replace(PLUGIN, ''))
+    }
+    assert.deepEqual(offenders, [], 'lib/ must reach services through ctx.get, never ctx.root')
   })
 
   test('the smoke bootstrap is Node, and the PowerShell scripts are gone', () => {

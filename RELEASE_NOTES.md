@@ -1,3 +1,24 @@
+# dsh-win-multi-bash v0.8.3
+
+## New
+
+- No new tools or options.
+
+## Improvements
+
+- **One admission adapter serves both Connection generations.** `lib/web-route-admission.js` resolves a request against the mounted DSH: an admitted peer handed over by the web server allows it, a host that admits in the handler is asked through `connection.admit` (or `connection.requestRejection` on older builds), and a host with neither fails closed — so the routes no longer depend on a method dsh 0.2.3 removed.
+
+## Bug fixes
+
+- **The `/win-mb` and `/win-mb-ssh` routes answer again on dsh 0.2.3.** Both handlers fenced every request with `connection.requestRejection`, which 0.2.3 removed in favour of `admit`; the missing method made the fence answer a bare `503`, so the session header's terminal list and the SSH row's Test connection failed on alpha.2/alpha.3 while the poll retried every 2–5 s. The routes now declare `auth: 'required'` (0.2.3 admits them in the web server and passes the admitted peer to the handler; 0.2.2 ignores the field) and a 0.2.2 host is still fenced through its own admission method.
+- **Terminal notices reach the agent service on dsh 0.2.3 again.** `notifySessionEnded` and the owner-idle probe looked the `agents` service up through `ctx.root`, which Cordis 4.2 (shipped by dsh 0.2.3) removed: the read threw, the surrounding `catch` swallowed it and every notice was skipped, so the quiet / printing-again and end-of-session notices went silent on alpha.2/alpha.3. The `agents` lookup and the Connection RPC fallback now read the global service store through `ctx.get`, which works on Cordis 4.1 and 4.2.
+
+## Compatibility
+
+- No tool, parameter, result shape or existing config key changes. The one new module is internal to the two routes; `auth: 'required'` is inert on dsh 0.2.2 and is only read by 0.2.3.
+- Verified on dsh 0.2.2-rc.5 and 0.2.3-alpha.3: the audit suite reports 699 passed, 0 failed, 2 skipped on each. The route cases cover the 0.2.2 fence shapes, the 0.2.3 admitted-peer path (which used to answer 503) and the admission adapter itself; a registrar case drives a context whose `root` getter throws, and a source guard fails the suite if any shipped module reads the removed accessor again.
+- `engines.dsh` and `engines.node` are unchanged (`>=0.1.7-rc.2 <0.3.0-0` and `^22.19.0 || >=24.0.0`). The development/CI baseline is dsh 0.2.2-rc.5 on Node 24.x; any host inside the declared dsh window still runs the plugin.
+
 # dsh-win-multi-bash v0.8.2
 
 ## New
