@@ -32,7 +32,7 @@ DeepSeek Harness 的 Windows 多 bash 插件。**`git_bash`**（Git for Windows 
 
 ## 环境要求
 
-- dsh `0.1.7-rc.2` 到 `0.2.x`（`engines.dsh` 窗口）。
+- dsh `0.1.7-rc.2` 到 `0.3` 线（含 `0.3` 预发布版，`engines.dsh` 窗口）。
 - Windows，以及一个提供已发布 `@deepseek-ai` 基础包的 dsh 部署。
 - Git Bash / WSL / MSYS2 只在启用对应后端时需要；缺后端不会影响 pwsh。
 - `ssh_shell` / `ssh_scp` 需要 `ssh2` 传输层（可选 peer，见下文「SSH 传输层」）与 `sshShell.hosts` 下主机的仅密钥访问，主机密钥须在 `known_hosts` 中。

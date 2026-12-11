@@ -123,9 +123,16 @@ try {
   // row, which injects the `fs` service the fs-sandbox row provides, so mirror that
   // minimal chain only when the runtime ships the package: one fixture stays valid on
   // every supported dsh version.
-  const alpha2Rows = existsSync(join(runtimeScope, 'dsh-working-directory'))
-    ? "- id: fs-sandbox\n  name: '@deepseek-ai/dsh-fs-sandbox'\n\n- id: working-directory\n  name: '@deepseek-ai/dsh-working-directory'\n"
+  // dsh 0.3.0 split SessionData out and made session-projection inject it;
+  // without a provider the projection registry never provides sessionProjections,
+  // so sandboxPolicy, fs-sandbox, tools and the registry wait forever. The
+  // plugin entry is the persisted service (the bare data package exports a class).
+  const sessionDataRows = existsSync(join(runtimeScope, 'dsh-session-data-persisted'))
+    ? "- id: session-data-persisted\n  name: '@deepseek-ai/dsh-session-data-persisted'\n\n"
     : ''
+  const alpha2Rows = sessionDataRows + (existsSync(join(runtimeScope, 'dsh-working-directory'))
+    ? "- id: fs-sandbox\n  name: '@deepseek-ai/dsh-fs-sandbox'\n\n- id: working-directory\n  name: '@deepseek-ai/dsh-working-directory'\n"
+    : '')
   // dsh 0.2.3-alpha.3 replaced the tool executor package with a ToolRegistry root;
   // without the row ctx.tools.execute throws ToolRegistryUnavailableError.
   const toolRegistryRows = existsSync(join(runtimeScope, 'dsh-tool-registry-native'))

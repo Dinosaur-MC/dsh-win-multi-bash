@@ -32,7 +32,7 @@ Only `git_bash` and `terminal` ship on. `git_bash` often runs unconfined — see
 
 ## Requirements
 
-- dsh `0.1.7-rc.2` through `0.2.x` (the `engines.dsh` window).
+- dsh `0.1.7-rc.2` through the `0.3` line, including `0.3` prereleases (the `engines.dsh` window).
 - Windows, and a dsh deployment that provides the published `@deepseek-ai` base packages.
 - Git Bash and/or WSL and/or MSYS2 only for the backends you enable; a missing backend never affects pwsh.
 - For `ssh_shell` / `ssh_scp`: the `ssh2` transport (an optional peer — see [The SSH transport](#the-ssh-transport-ssh2)) and a host registry under `sshShell.hosts`.

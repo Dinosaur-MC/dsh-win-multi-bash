@@ -488,20 +488,24 @@ console.log('\n[A] unit: the vendored bwrap profile against the upstream artifac
   // missing upstream package can never masquerade as "no drift".
   const requireFromAudit = createRequire(import.meta.url)
   const upstream = (() => {
-    try {
-      const pkgDir = dirname(requireFromAudit.resolve('@deepseek-ai/dsh-sandbox-local/package.json'))
-      for (const [shape, path] of [
-        ['src/profiles.ts', join(pkgDir, 'src', 'profiles.ts')],
-        ['lib/index.js (compiled bundle)', join(pkgDir, 'lib', 'index.js')],
-      ]) {
+    // dsh 0.3.0 moved the bwrap builder from dsh-sandbox-local to
+    // @deepseek-ai/dsh-util-bwrap; older lines still ship it in profiles.ts.
+    const tried = []
+    for (const [specifier, relative, shape] of [
+      ['@deepseek-ai/dsh-util-bwrap', 'src/index.ts', 'src/index.ts'],
+      ['@deepseek-ai/dsh-util-bwrap', 'lib/index.js', 'lib/index.js (compiled bundle)'],
+      ['@deepseek-ai/dsh-sandbox-local', 'src/profiles.ts', 'src/profiles.ts'],
+      ['@deepseek-ai/dsh-sandbox-local', 'lib/index.js', 'lib/index.js (compiled bundle)'],
+    ]) {
+      try {
+        const pkgDir = dirname(requireFromAudit.resolve(specifier + '/package.json'))
+        const path = join(pkgDir, ...relative.split('/'))
+        tried.push(path)
         if (existsSync(path)) return { shape, path, text: readFileSync(path, 'utf8') }
-      }
-      console.log(`  … skipping bwrap drift guard: no profiles artifact under ${pkgDir} (tried src/profiles.ts, lib/index.js)`)
-      return undefined
-    } catch (error) {
-      console.log(`  … skipping bwrap drift guard: @deepseek-ai/dsh-sandbox-local is not installed (${String(error?.code ?? error)})`)
-      return undefined
+      } catch { /* this runtime does not ship that package */ }
     }
+    console.log(`  … skipping bwrap drift guard: no bwrap profile artifact found (tried ${tried.join(', ') || 'nothing'})`)
+    return undefined
   })()
 
   if (upstream === undefined) {
@@ -1713,18 +1717,25 @@ const writtenFixtures = []
 // package resolves: before alpha.2 neither row is needed, and one fixture stays
 // valid on every supported runtime.
 const ALPHA2_SERVICE_ROWS = (() => {
+  let rows = ''
+  try {
+    import.meta.resolve('@deepseek-ai/dsh-session-data-persisted')
+    rows += `- id: session-data-persisted
+  name: '@deepseek-ai/dsh-session-data-persisted'
+
+`
+  } catch { /* before 0.3.0 */ }
   try {
     import.meta.resolve('@deepseek-ai/dsh-working-directory')
-    return `- id: fs-sandbox
+    rows += `- id: fs-sandbox
   name: '@deepseek-ai/dsh-fs-sandbox'
 
 - id: working-directory
   name: '@deepseek-ai/dsh-working-directory'
 
 `
-  } catch {
-    return ''
-  }
+  } catch { /* before 0.2.1-alpha.2 */ }
+  return rows
 })()
 
 // dsh 0.2.2-rc.1 separated tool execution from tool registration ("refactor(tools):
@@ -13249,8 +13260,9 @@ console.log('\n[A] unit: repository records (bilingual pair, LF discipline, publ
   test('the manifest declares the DSH range it supports', () => {
     // Official rule: an own engines.dsh decides compatibility alone; a missing one
     // falls back to the @deepseek-ai/dsh* peers. The declared window is the supported
-    // line (0.1.7-rc.2 .. 0.2.x); the -0 cap keeps 0.3 prereleases out.
-    assert.equal(manifest.engines?.dsh, '>=0.1.7-rc.2 <0.3.0-0')
+    // line (0.1.7-rc.2 .. 0.3.x, including its prereleases); the -0 cap keeps
+    // 0.4 prereleases out.
+    assert.equal(manifest.engines?.dsh, '>=0.1.7-rc.2 <0.4.0-0')
   })
 
   test('the published file list ships the wiring and the implementation, and no hand-wiring scripts', () => {
