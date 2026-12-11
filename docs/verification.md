@@ -10,7 +10,7 @@ The checkout resolves `@deepseek-ai/*` from its own `node_modules`, pinned by `p
 npm ci
 ```
 
-That tree is the exact `0.3.0-alpha.1` runtime the gate runs against, so a result does not depend on what the live profile happens to hold. A checkout without it falls back to linking the live profile (the arrangement earlier revisions used); `smoke/prepare.mjs` removes only the links it created.
+That tree is the exact `0.3.0-alpha.1` runtime the gate runs against, so a result does not depend on what the live profile happens to hold. A checkout without it falls back to linking the live profile (the arrangement earlier revisions used); for the audit, that profile must also ship `@deepseek-ai/dsh-util-bwrap`, and `smoke/prepare.mjs` refuses the run with a clear message instead of failing at the audit's import. `smoke/prepare.mjs` removes only the links it created.
 
 Requires Node `^24.22.3 || >=26.13.1` — the range this package declares, matching dsh 0.3.0-alpha.1's own `engines.node`. The plugin executes inside the dsh host process, so its floor cannot be lower than the host's; the local Node here is 24.22.3, the bottom of the range. The pinned development runtime is dsh 0.3.0-alpha.1, so npm ci on this checkout needs Node 24.22.3 or newer.
 

@@ -35,6 +35,7 @@ Only `git_bash` and `terminal` ship on. `git_bash` often runs unconfined — see
 - dsh `0.3.x`, including `0.3` prereleases (the `engines.dsh` window).
 - Windows, and a dsh deployment that provides the published `@deepseek-ai` base packages.
 - Git Bash and/or WSL and/or MSYS2 only for the backends you enable; a missing backend never affects pwsh.
+- `wsl_bash` bwrap: optional peer `@deepseek-ai/dsh-util-bwrap` (dsh 0.3 deployment; WSL bwrap now lives there).
 - For `ssh_shell` / `ssh_scp`: the `ssh2` transport (an optional peer — see [The SSH transport](#the-ssh-transport-ssh2)) and a host registry under `sshShell.hosts`.
 - Node `^24.22.3 || >=26.13.1` (the dsh 0.3 runtime requirement), and `pnpm` for installation.
 

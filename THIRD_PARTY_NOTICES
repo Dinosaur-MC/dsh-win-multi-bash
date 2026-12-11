@@ -38,10 +38,9 @@ this table may no longer resolve in the current upstream repository.
 | Plugin path | Upstream package | Notes |
 | --- | --- | --- |
 | `lib/bash-git/` | `packages/shell/bash-git` | `GitBashExecutor`; `@deepseek-ai/dsh-bash-sandbox/helpers` import rewritten to `../vendor/helpers.js` |
-| `lib/bash-wsl/` | `packages/shell/bash-wsl` | `WslBashExecutor`; helpers and `@deepseek-ai/dsh-sandbox-local/profiles` imports rewritten to `../vendor/*.js` |
+| `lib/bash-wsl/` | `packages/shell/bash-wsl` | `WslBashExecutor`; helpers import rewritten to `../vendor/helpers.js`; bwrap profile/rules imported from `@deepseek-ai/dsh-util-bwrap` |
 | `lib/tool-bash/` | `packages/shell/tool-bash` | `defineShellTool` factory + `git_bash` / `wsl_bash` instances. `types/backend.js` is plugin-original, not upstream: it owns an executor per tool, replacing the upstream `packages/shell/shell-select` module this plugin used to bundle (dsh 0.1.7 removed `ShellExecRequest.shell`, the routing field a selector dispatches on) |
-| `lib/vendor/helpers.js` | `packages/shell/bash-sandbox/lib/types/helpers.js` | Self-contained (node:fs only). Retains the `anchored` runner-failure rule the base runtime's `@deepseek-ai/dsh-sandbox` does not export (the bundled bwrap rules depend on it) |
-| `lib/vendor/bwrap-profiles.js` | `packages/sandbox/sandbox-local/lib/types/profiles.js` | Extracted `BWRAP_RUNNER_FAILURE_RULES` + `bwrapProfileArgs` only (drops the landlock native-addon import) |
+| `lib/vendor/helpers.js` | `packages/shell/bash-sandbox/lib/types/helpers.js` | Self-contained (node:fs only). Retains the `anchored` runner-failure rule the base runtime's `@deepseek-ai/dsh-sandbox` does not export (the WSL row maps upstream's rules to it) |
 
 The bundled files retain their upstream `@module` documentation headers.
 
@@ -52,6 +51,7 @@ installed by the package manager.
 
 | Package | License | Used by |
 | --- | --- | --- |
+| `@deepseek-ai/dsh-util-bwrap` | MIT | `lib/bash-wsl/` — the bwrap profile builder, denial signatures and runner-failure rules |
 | `ssh2` | MIT | `lib/ssh-shell/` — the SSH transport for BOTH tools on the ssh row: `ssh_shell` (one connection pool per host, one exec channel per call) and `ssh_scp` (SFTP file and tree transfers on that same pooled connection); every dial verifies the host key |
 
 `ssh2` is distributed under the MIT License:

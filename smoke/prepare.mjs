@@ -14,7 +14,8 @@
  *   1. Resolves the runtime scope the packaged code resolves `@deepseek-ai/*` from. A
  *      self-contained install in the checkout wins: `npm ci` reproduces it from
  *      `package-lock.json`, so it is the pinned tree the gate is meant to exercise. A
- *      checkout without one borrows the live profile, linked in as before:
+ *      checkout without one borrows the live profile; an audit fallback that lacks
+ *      @deepseek-ai/dsh-util-bwrap is refused with a clear message:
  *        <pluginRoot>/node_modules/@deepseek-ai -> <profile>/node_modules/@deepseek-ai
  *        smoke/node_modules/@deepseek-ai        -> the scope in force
  *        smoke/node_modules/dsh-win-multi-bash  -> the plugin root
@@ -57,6 +58,9 @@ const runtimeScope = selfContained ? pluginScope : profileScope
 const fixtureDir = join(pluginRoot, '.temp', 'smoke')
 const keepLinks = process.argv.includes('--keep-links')
 const mode = process.argv.slice(2).find((argument) => !argument.startsWith('-')) || 'driver'
+if (!selfContained && mode === 'audit' && !existsSync(join(runtimeScope, 'dsh-util-bwrap'))) {
+  throw new Error('smoke: the live-profile fallback lacks @deepseek-ai/dsh-util-bwrap (the audit imports it); run npm ci in the checkout instead')
+}
 
 /**
  * Whether two paths name the same location. A junction target can come back with a
@@ -118,11 +122,9 @@ try {
   // 2. The fixtures.
   mkdirSync(fixtureDir, { recursive: true })
   const template = readFileSync(join(smoke, 'fixture.template.cordis.yml'), 'utf8')
-  // dsh 0.2.1-alpha.2 introduced @deepseek-ai/dsh-working-directory and made its own
-  // tool-pwsh inject `workingDirectory`. That service comes from the working-directory
-  // row, which injects the `fs` service the fs-sandbox row provides, so mirror that
-  // minimal chain only when the runtime ships the package: one fixture stays valid on
-  // every supported dsh version.
+  // The 0.3 tool-pwsh injects `workingDirectory`, which comes from the
+  // working-directory row; that row injects the `fs` service the fs-sandbox row
+  // provides. Mirror that minimal chain when the runtime ships the package.
   // dsh 0.3.0 split SessionData out and made session-projection inject it;
   // without a provider the projection registry never provides sessionProjections,
   // so sandboxPolicy, fs-sandbox, tools and the registry wait forever. The
@@ -133,16 +135,10 @@ try {
   const alpha2Rows = sessionDataRows + (existsSync(join(runtimeScope, 'dsh-working-directory'))
     ? "- id: fs-sandbox\n  name: '@deepseek-ai/dsh-fs-sandbox'\n\n- id: working-directory\n  name: '@deepseek-ai/dsh-working-directory'\n"
     : '')
-  // dsh 0.2.3-alpha.3 replaced the tool executor package with a ToolRegistry root;
-  // without the row ctx.tools.execute throws ToolRegistryUnavailableError.
+  // dsh 0.3 dispatches ctx.tools.execute through a ToolRegistry root; without the
+  // row it throws ToolRegistryUnavailableError.
   const toolRegistryRows = existsSync(join(runtimeScope, 'dsh-tool-registry-native'))
     ? "- id: tool-registry-native\n  name: '@deepseek-ai/dsh-tool-registry-native'\n"
-    : ''
-  // dsh 0.2.2-rc.1 separated tool execution from tool registration; the base bundle
-  // loads tool-executor-native and ctx.tools.execute takes a batch. Mirror that row
-  // when the runtime ships the package (0.2.3-alpha.3 replaced it with the registry).
-  const toolExecutorRows = existsSync(join(runtimeScope, 'dsh-tool-executor-native'))
-    ? "- id: tool-executor\n  name: '@deepseek-ai/dsh-tool-executor-native'\n"
     : ''
   // Anchored to the placeholder's own line: the template also mentions it in the header
   // comment, and a multi-line replacement there would comment out only its first line
@@ -151,7 +147,6 @@ try {
   const withRows = template
     .replace(/^__ALPHA2_SERVICE_ROWS__$/m, alpha2Rows.replace(/\n$/, ''))
     .replace(/^__TOOL_REGISTRY_ROWS__$/m, toolRegistryRows.replace(/\n$/, ''))
-    .replace(/^__TOOL_EXECUTOR_ROWS__$/m, toolExecutorRows.replace(/\n$/, ''))
 
   if (mode === 'audit') {
     runEntry('audit suite', [join(smoke, 'audit.test.mjs')])

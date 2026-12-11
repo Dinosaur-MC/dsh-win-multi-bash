@@ -3,7 +3,7 @@
  * Comprehensive audit suite for dsh-win-multi-bash.
  *
  * Two layers:
- *   A) Unit tests — pure helpers (vendor/helpers.js, vendor/bwrap-profiles.js),
+ *   A) Unit tests — pure helpers (vendor/helpers.js and the upstream bwrap builder),
  *      config schemas, backend ownership, background-job adapters, and executor
  *      routing/sandbox logic via the documented `internals` test hooks (no
  *      boot, fake ctx/subprocess).
@@ -64,8 +64,24 @@ function stableKeyPair(type = 'ed25519') {
 
 const { isRunnerSpawnFailure, classifyDenial, classifyRunnerFailure, denialFacts, learnedDenialSignature, matchesSignature } =
   await import(libUrl('vendor', 'helpers.js'))
-const { BWRAP_RUNNER_FAILURE_RULES, bwrapProfileArgs } =
-  await import(libUrl('vendor', 'bwrap-profiles.js'))
+// The util is an optional peer of the plugin and a devDependency of this checkout;
+// a live-profile fallback without it still loads the audit, skipping the bwrap cases.
+let bwrapUpstream
+try {
+  bwrapUpstream = await import('@deepseek-ai/dsh-util-bwrap')
+} catch {
+  bwrapUpstream = undefined
+}
+const HAVE_BWRAP_UTIL = bwrapUpstream !== undefined
+const bwrapProfileArgs = bwrapUpstream?.bwrapProfileArgs
+/** The plugin anchors upstream's unanchored runner rule to the line start. */
+const BWRAP_RUNNER_FAILURE_RULES = (bwrapUpstream?.BWRAP_RUNNER_FAILURE_RULES ?? []).map((rule) => ({ ...rule, anchored: true }))
+/** Skip one bwrap-dependent case when the optional utility is absent. */
+const skipWithoutBwrapUtil = (label) => {
+  if (HAVE_BWRAP_UTIL) return false
+  console.log('    (skipped: @deepseek-ai/dsh-util-bwrap is absent: ' + label + ')')
+  return true
+}
 const { GitBashExecutor, candidateBashPaths, candidateExists, gitCandidatesUnder, gitRootCandidates, gitToolPath, probeDrives, resolveBashPath } =
   await import(libUrl('bash-git', 'index.js'))
 const { WslBashExecutor } = await import(libUrl('bash-wsl', 'index.js'))
@@ -417,18 +433,20 @@ console.log('\n[A] unit: vendor/helpers.js')
   })
 }
 
-console.log('\n[A] unit: vendor/bwrap-profiles.js')
+console.log('\n[A] unit: the upstream bwrap profile builder')
 {
   test('bwrapProfileArgs: read-only → ro-bind root, no tmpfs/bind', () => {
+    if (skipWithoutBwrapUtil('read-only profile')) return
     const args = bwrapProfileArgs({ mode: 'read-only', workspaceRoot: '/mnt/g/LAB' })
     assert.deepEqual(args, ['--ro-bind', '/', '/', '--dev', '/dev', '--unshare-pid', '--proc', '/proc', '--die-with-parent'])
   })
   test('bwrapProfileArgs: both modes unshare the PID namespace', () => {
+    if (skipWithoutBwrapUtil('PID namespace')) return
     // Without --unshare-pid a fresh /proc over the HOST pid namespace lets
     // procfs magic links (/proc/<pid>/root|fd|cwd) reach a host process's mount
     // view, escaping the ro-bind and the workspace-write allow-list whenever the
     // deployment's ptrace policy permits the follow (dsh commit 82db1515 made
-    // the private namespace an invariant; our vendored copy had drifted).
+    // the private namespace an invariant; the old vendored copy had drifted).
     for (const mode of ['read-only', 'workspace-write'])
       assert.ok(
         bwrapProfileArgs({ mode, workspaceRoot: '/mnt/g/LAB' }).includes('--unshare-pid'),
@@ -436,6 +454,7 @@ console.log('\n[A] unit: vendor/bwrap-profiles.js')
       )
   })
   test('bwrapProfileArgs: workspace-write → adds --tmpfs /tmp and --bind root', () => {
+    if (skipWithoutBwrapUtil('workspace-write profile')) return
     const args = bwrapProfileArgs({ mode: 'workspace-write', workspaceRoot: '/mnt/g/LAB' })
     assert.deepEqual(args.slice(-4), ['/tmp', '--bind', '/mnt/g/LAB', '/mnt/g/LAB'])
     assert.ok(args.includes('--tmpfs'))
@@ -468,82 +487,11 @@ console.log('\n[A] unit: vendor/bwrap-profiles.js')
     assert.equal(learnedDenialSignature('a'.repeat(200)), undefined, 'too long to be a signature')
   })
   test('BWRAP_RUNNER_FAILURE_RULES matches "bwrap: " stderr lines', () => {
+    if (skipWithoutBwrapUtil('runner rules')) return
     assert.notEqual(classifyRunnerFailure(1, 'bwrap: no space left', BWRAP_RUNNER_FAILURE_RULES), undefined)
+    assert.equal(classifyRunnerFailure(1, 'info bwrap: no space left', BWRAP_RUNNER_FAILURE_RULES), undefined,
+      'the anchored rule ignores a wrapped command echoing the same text mid-line')
   })
-}
-
-console.log('\n[A] unit: the vendored bwrap profile against the upstream artifact (drift guard)')
-{
-  // The profile is a vendored COPY (upstream's builder cannot be imported at
-  // runtime: `dsh-sandbox-local`'s `lib/*` is not exported and its main entry
-  // pulls the landlock native addon), so nothing else would notice when a dsh
-  // upgrade changes a mount flag. This reads the upstream artifact by ABSOLUTE
-  // PATH — `require.resolve('@deepseek-ai/dsh-sandbox-local/package.json')` for
-  // the package directory, never an exports subpath — and compares item by item.
-  //
-  // Two install shapes exist, in this order: a source install ships
-  // `src/profiles.ts`; the published package ships only the compiled
-  // `lib/index.js` bundle (which is what the runtime actually executes). With
-  // neither present the guard skips LOUDLY, naming the paths it tried, so a
-  // missing upstream package can never masquerade as "no drift".
-  const requireFromAudit = createRequire(import.meta.url)
-  const upstream = (() => {
-    // dsh 0.3.0 moved the bwrap builder from dsh-sandbox-local to
-    // @deepseek-ai/dsh-util-bwrap; older lines still ship it in profiles.ts.
-    const tried = []
-    for (const [specifier, relative, shape] of [
-      ['@deepseek-ai/dsh-util-bwrap', 'src/index.ts', 'src/index.ts'],
-      ['@deepseek-ai/dsh-util-bwrap', 'lib/index.js', 'lib/index.js (compiled bundle)'],
-      ['@deepseek-ai/dsh-sandbox-local', 'src/profiles.ts', 'src/profiles.ts'],
-      ['@deepseek-ai/dsh-sandbox-local', 'lib/index.js', 'lib/index.js (compiled bundle)'],
-    ]) {
-      try {
-        const pkgDir = dirname(requireFromAudit.resolve(specifier + '/package.json'))
-        const path = join(pkgDir, ...relative.split('/'))
-        tried.push(path)
-        if (existsSync(path)) return { shape, path, text: readFileSync(path, 'utf8') }
-      } catch { /* this runtime does not ship that package */ }
-    }
-    console.log(`  … skipping bwrap drift guard: no bwrap profile artifact found (tried ${tried.join(', ') || 'nothing'})`)
-    return undefined
-  })()
-
-  if (upstream === undefined) {
-    console.log('    (this is a drift detector, not a gate on runtimes without the upstream package)')
-  } else {
-    /** Every quoted literal inside a source snippet, in order. */
-    const literalsIn = (text) => [...text.matchAll(/(?:"([^"]+)"|'([^']+)')/g)].map((match) => match[1] ?? match[2])
-    const prefixMatch = /\[\s*(?:"|')--ro-bind(?:"|')[\s\S]*?\]/.exec(upstream.text)
-    test(`the upstream profile is readable and carries the --ro-bind prefix (${upstream.shape})`, () => {
-      assert.ok(prefixMatch !== null, `no --ro-bind array literal found in ${upstream.path}`)
-    })
-    const upstreamPrefix = prefixMatch === null ? [] : literalsIn(prefixMatch[0])
-
-    test('the vendored read-only profile matches upstream item by item', () => {
-      const ours = bwrapProfileArgs({ mode: 'read-only', workspaceRoot: '/mnt/g/LAB' })
-      const missing = upstreamPrefix.filter((arg) => !ours.includes(arg))
-      const extra = ours.filter((arg) => !upstreamPrefix.includes(arg))
-      assert.deepEqual({ missing, extra }, { missing: [], extra: [] },
-        `the vendored profile drifted from ${upstream.path}`)
-      assert.deepEqual(ours, upstreamPrefix, `the vendored profile's ORDER differs from ${upstream.path}`)
-    })
-
-    test('the workspace-write additions match upstream\'s push literals', () => {
-      const pushes = [...upstream.text.matchAll(/args\.push\(([\s\S]*?)\);/g)].map((match) => literalsIn(match[1]))
-      const ours = bwrapProfileArgs({ mode: 'workspace-write', workspaceRoot: '/mnt/g/LAB' })
-      const suffix = ours.slice(upstreamPrefix.length)
-      assert.deepEqual(suffix.slice(0, 2), ['--tmpfs', '/tmp'], `--tmpfs /tmp drifted from ${upstream.path}`)
-      assert.equal(suffix[2], '--bind', `--bind drifted from ${upstream.path}`)
-      assert.deepEqual(suffix.slice(3), ['/mnt/g/LAB', '/mnt/g/LAB'], 'the bind operands are the policy root, twice')
-      assert.equal(suffix.length, 5, 'workspace-write adds exactly --tmpfs /tmp and --bind root root')
-      if (pushes.length > 0) {
-        assert.deepEqual(pushes[0], ['--tmpfs', '/tmp'], `upstream's first push changed in ${upstream.path}`)
-        // Upstream's bind push carries identifier operands, so only its flag is a
-        // comparable literal; when the shape ever changes this names the file.
-        if (pushes.length > 1) assert.equal(pushes[1][0], '--bind', `upstream's bind push changed in ${upstream.path}`)
-      }
-    })
-  }
 }
 
 console.log('\n[A] unit: config schemas')
@@ -683,6 +631,22 @@ console.log('\n[A] unit: GitBashExecutor (internals hooks)')
     const ex = bareInstance(GitBashExecutor, { config: GitBashExecutor.Config({ bashPath: process.execPath }) })
     assert.deepEqual(ex.gitArgv({ command: 'ls -la' }), [process.execPath, '-c', 'ls -la'])
   })
+  test('program: the resolved Git Bash is the executable', () => {
+    const ex = bareInstance(GitBashExecutor, { config: GitBashExecutor.Config({ bashPath: process.execPath }) })
+    assert.deepEqual(ex.program, { dialect: 'bash', executable: process.execPath })
+  })
+  test('program: an unresolved Git Bash reports undefined instead of throwing', () => {
+    const ex = bareInstance(GitBashExecutor, { config: GitBashExecutor.Config({}) })
+    ex.internals.resolveBashPath = () => undefined
+    ex.internals.registryBashPaths = () => undefined
+    assert.equal(ex.program, undefined)
+  })
+  test('program: an unresolved read does not probe the registry', () => {
+    const ex = bareInstance(GitBashExecutor, { config: GitBashExecutor.Config({}) })
+    ex.internals.resolveBashPath = () => undefined
+    ex.internals.registryBashPaths = () => { throw new Error('the program getter must not spawn reg query') }
+    assert.equal(ex.program, undefined)
+  })
   test('sandboxMode: undeclared until resolveSandboxMode settles it', () => {
     const ex = bareInstance(GitBashExecutor, { config: GitBashExecutor.Config({}) })
     assert.equal(ex.sandboxMode, undefined, 'no mode before the async probe runs')
@@ -821,6 +785,7 @@ console.log('\n[A] unit: GitBashExecutor (internals hooks)')
     assert.equal(result.sandbox.denied, true)
   })
   testAsync('execute(): a runner failure fails closed instead of re-running unconfined', async () => {
+    if (skipWithoutBwrapUtil('runner-failure classification')) return
     const ex = bareInstance(GitBashExecutor, {
       ctx: fakeCtx({ subprocess: fakeSubprocess() }),
       config: gitConfig(),
@@ -1079,6 +1044,15 @@ console.log('\n[A] unit: WslBashExecutor (internals hooks)')
     ex.internals.resolveWslPath = () => undefined
     assert.throws(() => ex.wslPath(), /WSL was not found \(probed/)
   })
+  test('program: the resolved wsl.exe is the executable', () => {
+    const ex = bareInstance(WslBashExecutor, { config: WslBashExecutor.Config({ wslPath: WSL_EXE }) })
+    assert.deepEqual(ex.program, { dialect: 'bash', executable: WSL_EXE })
+  })
+  test('program: an unresolved WSL reports undefined instead of throwing', () => {
+    const ex = bareInstance(WslBashExecutor, { config: WslBashExecutor.Config({}) })
+    ex.internals.resolveWslPath = () => undefined
+    assert.equal(ex.program, undefined)
+  })
   test('payload(): base64 round-trip survives quotes/newlines/unicode', () => {
     const ex = bareInstance(WslBashExecutor)
     const cmd = "printf '%s\\n' 'a\"b' $'line1\\nline2' 中文 🚀"
@@ -1171,6 +1145,7 @@ console.log('\n[A] unit: WslBashExecutor (internals hooks)')
     assert.equal(await ex.resolveSandboxMode(), 'read-only')
   })
   test('bwrapArgv(): workspace root converted to /mnt/<drive>', () => {
+    if (skipWithoutBwrapUtil('bwrapArgv(): workspace root converted to /mnt/<drive>')) return
     const ex = bareInstance(WslBashExecutor, { config: WslBashExecutor.Config({ wslPath: WSL_EXE }) })
     ex.distro = () => 'Ubuntu-24.04'
     const argv = ex.bwrapArgv({
@@ -1190,14 +1165,81 @@ console.log('\n[A] unit: WslBashExecutor (internals hooks)')
     const separator = bwrap.indexOf('--', 1)
     assert.ok(separator > 1, 'the profile must be followed by an explicit -- separator')
     assert.deepEqual(bwrap.slice(separator, separator + 3), ['--', 'bash', '-c'])
-    // And the embedded profile is exactly the vendored builder's output, so the
+    // And the embedded profile is exactly the upstream builder's output, so the
     // argv stays comparable to upstream's item for item.
     assert.deepEqual(
       bwrap.slice(1, separator),
       bwrapProfileArgs({ mode: 'workspace-write', workspaceRoot: '/mnt/g/LAB/202608' }),
     )
   })
+  test('bwrapArgv(): extra writable roots are validated on the host and bound in WSL form', () => {
+    if (skipWithoutBwrapUtil('bwrapArgv(): extra writable roots are validated on the host and bound in WSL form')) return
+    if (process.platform !== 'win32') {
+      console.log('    (extra-root bind coverage runs on Windows only: the policy is host-spelled)')
+      return
+    }
+    const ex = bareInstance(WslBashExecutor, { config: WslBashExecutor.Config({ wslPath: WSL_EXE }) })
+    ex.distro = () => undefined
+    const workspace = realpathSync.native(process.cwd())
+    const wslOf = (path) => {
+      const normalized = path.split(String.fromCharCode(92)).join('/')
+      return '/mnt/' + normalized[0].toLowerCase() + '/' + normalized.slice(3)
+    }
+    const extraDir = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-bwrap-extra-')))
+    try {
+      const extra = wslOf(extraDir)
+      const argv = ex.bwrapArgv({
+        command: 'x',
+        workdir: workspace,
+        sandboxPolicy: {
+          mode: 'workspace-write',
+          workspaceRoot: workspace,
+          additionalWritableRoots: [extraDir],
+        },
+      })
+      const bwrap = argv.slice(argv.indexOf('--') + 1)
+      assert.ok(bwrap.includes(extra), 'the extra root is bound in the distro view: ' + bwrap.join(' '))
+      assert.equal(bwrap.filter((arg) => arg === extra).length, 2, 'the bind operands are the root, twice')
+
+      // Read-only ignores extra writable roots entirely.
+      const readOnly = ex.bwrapArgv({
+        command: 'x',
+        workdir: workspace,
+        sandboxPolicy: { mode: 'read-only', workspaceRoot: workspace, additionalWritableRoots: [extraDir] },
+      }).slice(argv.indexOf('--') + 1)
+      assert.ok(!readOnly.includes(extra), 'read-only must not bind an extra writable root')
+
+      // A root that canonicalizes to the workspace is deduplicated by the policy.
+      const duplicate = ex.bwrapArgv({
+        command: 'x',
+        workdir: workspace,
+        sandboxPolicy: { mode: 'workspace-write', workspaceRoot: workspace, additionalWritableRoots: [workspace] },
+      }).slice(argv.indexOf('--') + 1)
+      assert.equal(duplicate.filter((arg) => arg === wslOf(workspace)).length, 2,
+        'the workspace bind is not repeated for a duplicate extra root')
+
+      // A nonexistent extra root is refused on the Windows side.
+      assert.throws(() => ex.bwrapArgv({
+        command: 'x',
+        workdir: workspace,
+        sandboxPolicy: {
+          mode: 'workspace-write',
+          workspaceRoot: workspace,
+          additionalWritableRoots: [join(workspace, '.temp', 'no-such-bwrap-extra-root')],
+        },
+      }), /additional writable directory|cannot read|ENOENT/i)
+      // A UNC workspace root has no drive-letter WSL form.
+      assert.throws(() => ex.bwrapArgv({
+        command: 'x',
+        workdir: 'C:/',
+        sandboxPolicy: { mode: 'read-only', workspaceRoot: '\\\\server\\share' },
+      }), /unsupported Windows path/)
+    } finally {
+      rmSync(extraDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+    }
+  })
   test('bwrapArgv(): read-only mode has no --bind/--tmpfs', () => {
+    if (skipWithoutBwrapUtil('bwrapArgv(): read-only mode has no --bind/--tmpfs')) return
     const ex = bareInstance(WslBashExecutor, { config: WslBashExecutor.Config({ wslPath: WSL_EXE }) })
     ex.distro = () => undefined
     const argv = ex.bwrapArgv({
@@ -1217,6 +1259,7 @@ console.log('\n[A] unit: WslBashExecutor (internals hooks)')
     assert.deepEqual(bwrap.slice(separator, separator + 3), ['--', 'bash', '-c'])
   })
   test('bwrapArgv(): UNC/non-drive workspace root fails loud', () => {
+    if (skipWithoutBwrapUtil('bwrapArgv(): UNC/non-drive workspace root fails loud')) return
     const ex = bareInstance(WslBashExecutor, { config: WslBashExecutor.Config({ wslPath: WSL_EXE }) })
     ex.distro = () => undefined
     assert.throws(() => ex.bwrapArgv({
@@ -1738,34 +1781,11 @@ const ALPHA2_SERVICE_ROWS = (() => {
   return rows
 })()
 
-// dsh 0.2.2-rc.1 separated tool execution from tool registration ("refactor(tools):
-// separate scoped executors from tool registration", commit 455686626d): from that
-// release `ctx.tools.execute` dispatches through an executor contributed by a provider
-// row, and the base bundle loads `tool-executor-native` for it. A standalone fixture
-// that calls `ctx.tools.execute` must mirror that row when the runtime ships the
-// package; 0.2.1 and earlier execute directly and need no row (hence the resolve guard,
-// which also keeps this fixture valid on the whole engines.dsh range).
-const EXECUTOR_API = (() => {
-  try {
-    import.meta.resolve('@deepseek-ai/dsh-tool-executor-native')
-    return true
-  } catch {
-    return false
-  }
-})()
+// dsh 0.3 executes through a ToolRegistry root the base bundle selects with
+// tool-registry-native, and the tool list comes from ctx.tools.getAll().
+// Mirror that row when the runtime ships the package; the resolve guard keeps
+// the fixture honest on a runtime without it.
 
-const EXECUTOR_ROW = EXECUTOR_API
-  ? `- id: tool-executor
-  name: '@deepseek-ai/dsh-tool-executor-native'
-
-`
-  : ''
-
-// dsh 0.2.3-alpha.3 removed @deepseek-ai/dsh-tool-executor-native: ctx.tools.execute
-// dispatches through a ToolRegistry root the base bundle selects with
-// tool-registry-native, and the tool list comes from ctx.tools.getAll() (the
-// schemas() reader is gone). Mirror that row when the runtime ships the package;
-// the resolve guards keep this fixture valid on the whole engines.dsh range.
 const TOOL_REGISTRY_API = (() => {
   try {
     import.meta.resolve('@deepseek-ai/dsh-tool-registry-native')
@@ -1779,12 +1799,9 @@ const TOOL_REGISTRY_ROW = TOOL_REGISTRY_API
   ? "- id: tool-registry-native\n  name: '@deepseek-ai/dsh-tool-registry-native'\n\n"
   : ''
 
-/** Batch execute arrived with the executor row (0.2.2-rc.1) and stayed through the registry refactor (0.2.3-alpha.3). */
-const BATCH_EXECUTE = EXECUTOR_API || TOOL_REGISTRY_API
-
-/** Read the runtime tool list: schemas() up to 0.2.2, getAll() from 0.2.3-alpha.3. */
+/** Read the runtime tool list through the dsh 0.3 ToolRegistry. */
 function toolSchemas(ctx) {
-  return typeof ctx.tools.getAll === 'function' ? ctx.tools.getAll() : ctx.tools.schemas()
+  return ctx.tools.getAll()
 }
 
 const BASE_ROWS = `${ALPHA2_SERVICE_ROWS}- id: system-prompt
@@ -1793,7 +1810,7 @@ const BASE_ROWS = `${ALPHA2_SERVICE_ROWS}- id: system-prompt
 - id: tools
   name: '@deepseek-ai/dsh-tools'
 
-${TOOL_REGISTRY_ROW}${EXECUTOR_ROW}- id: subprocess
+${TOOL_REGISTRY_ROW}- id: subprocess
   name: '@deepseek-ai/dsh-subprocess-local'
 
 - id: sandbox
@@ -1919,16 +1936,13 @@ async function assembledPrompt(ctx) {
 }
 
 /**
- * Invoke one tool through `ctx.tools`, adapting to the runtime's execute shape:
- * dsh 0.2.2-rc.1+ (executor) and 0.2.3-alpha.3+ (tool registry) take a batch of
- * ToolCallBlocks and return one result per call; earlier releases take a single
- * call and execute it directly. Both settle to a ToolExecutionResult, so every
+ * Invoke one tool through `ctx.tools`: dsh 0.3 takes a batch of ToolCallBlocks
+ * and returns one result per call. It settles to a ToolExecutionResult, so every
  * assertion below stays shape-agnostic.
  */
 async function callTool(ctx, name, args, options = {}) {
   const callId = options.callId ?? ToolCallId(`audit-${name}-${Math.random().toString(36).slice(2)}`)
   const signal = options.signal ?? new AbortController().signal
-  if (!BATCH_EXECUTE) return ctx.tools.execute({ signal, callId, name, arguments: args })
   const batch = await ctx.tools.execute({
     signal,
     calls: [{ type: 'tool-call', id: callId, name, arguments: JSON.stringify(args) }],
@@ -2320,6 +2334,10 @@ console.log('\n[A] unit + [B] boot: the MSYS2 dialect end to end (S3)')
     assert.match(description, /MSYS2 form/)
     assert.doesNotMatch(description, /unknown shell dialect/)
   })
+  test('program: MSYS2 inherits the Git identity from its own resolved bash', () => {
+    const ex = bareInstance(Msys2BashExecutor, { config: Msys2BashExecutor.Config({ bashPath: process.execPath }) })
+    assert.deepEqual(ex.program, { dialect: 'bash', executable: process.execPath })
+  })
 
   test('its root, toolchain PATH and discovery follow the layout it declares', () => {
     const root = msys2RootOf(MSYS2_BASH ?? `C:${String.fromCharCode(92)}msys64${String.fromCharCode(92)}usr${String.fromCharCode(92)}bin${String.fromCharCode(92)}bash.exe`)
@@ -2654,6 +2672,9 @@ console.log('\n[A] unit + [B] boot: the SSH dialect (remote effects, no local sa
     const missing = bareSsh()
     missing.internals = { resolveSshPath: () => undefined }
     assert.throws(() => missing.sshPath(), /no ssh client was found/)
+  })
+  test('program: SSH does not claim a local bash executable', () => {
+    assert.equal(bareSsh({ sshPath: winPath('C:', 'found', 'ssh.exe') }).program, undefined)
   })
 
   test('the ssh_shell row exposes the shared knobs and its own, and nothing else', () => {
@@ -8556,8 +8577,8 @@ console.log('\n[A] unit: the terminal session route (HTTP fence, method, body, d
     const effectDisposers = []
     const ctx = { effect: (callback) => effectDisposers.push(callback()), get: () => undefined }
     const register = createSessionChannelRegistrar({ ctx, dispatch: async () => ({ ok: true, value: { sessions: [] } }), warn: (message) => warns.push(message) })
-    const denies = { admit: () => 401, requestRejection(req) { return this.admit(req) } }
-    const allows = { admit: () => undefined, requestRejection(req) { return this.admit(req) } }
+    const denies = { admit: () => ({ rejection: 401 }) }
+    const allows = { admit: () => ({ peer: {} }) }
     register({ webServer: first.server, connection: denies })
     assert.equal(first.live, 1)
     register({ webServer: second.server, connection: allows })
@@ -8621,27 +8642,24 @@ console.log('\n[A] unit: the terminal session route (HTTP fence, method, body, d
     assert.equal(channel.live, 1, 'ctx.get reached the connection without the removed accessor')
     assert.deepEqual(await channel.handler('sessions.list', {}), { ok: true, endpoint: 'sessions.list' })
   })
-  await testAsync('no admission at all is a 503; a legacy rejection is echoed with its own status', async () => {
+  await testAsync('no admission at all is a 503; only the dsh 0.3 admit answer fences', async () => {
     const bare = await runRoute(handlerFor({}), {})
     assert.equal(bare.status, 503, 'a host without any admission fence fails closed')
-    for (const [status, body] of [[401, 'unauthorized'], [403, 'forbidden']]) {
-      const record = await runRoute(handlerFor({ connection: { requestRejection: () => status } }), {})
-      assert.equal(record.status, status)
-      assert.equal(record.body, body)
-    }
-    // The same answers arrive as `{ rejection }` from the admission method every
-    // supported build carries, so a host that lost `requestRejection` still fences.
     for (const [status, body] of [[401, 'unauthorized'], [403, 'forbidden']]) {
       const record = await runRoute(handlerFor({ connection: { admit: () => ({ rejection: status }) } }), {})
       assert.equal(record.status, status)
       assert.equal(record.body, body)
     }
+    // dsh 0.3 has no requestRejection. A host that still carries it is outside the
+    // narrowed engine range, and must fail closed rather than pass through.
+    const legacy = await runRoute(handlerFor({ connection: { requestRejection: () => 401 } }), {})
+    assert.equal(legacy.status, 503, 'a removed legacy admission method is not a fence')
     const undecided = await runRoute(handlerFor({ connection: { admit: () => ({}) } }), {})
     assert.equal(undecided.status, 503, 'an admission answer with neither peer nor rejection fails closed')
   })
 
-  await testAsync('a host that admits BEFORE the handler (dsh 0.2.3) is served, not 503', async () => {
-    // 0.2.3 removed connection.requestRejection: the web server admits the route
+  await testAsync('a host that admits BEFORE the handler is served, not 503', async () => {
+    // dsh 0.3 has no connection.requestRejection: the web server admits the route
     // through its `auth` policy and hands the admitted peer to the handler as the
     // trailing argument. The handler must not re-fence, or every request answers 503.
     const hostCtx = { connection: { admit: () => ({ peer: { principal: 'desktop' } }) } }
@@ -8653,24 +8671,24 @@ console.log('\n[A] unit: the terminal session route (HTTP fence, method, body, d
     assert.equal(bare.status, 200)
   })
 
-  await testAsync('requestRejection is called as a METHOD: its `this` is the connection', async () => {
-    // The real host method reads `this` (its admission helper). Extracting it before
-    // the call makes every real POST throw and answer 400 instead of the fence's code.
-    // This stub carries no `admit`, so the adapter takes the requestRejection branch.
+  await testAsync('admit is called as a METHOD: its `this` is the connection', async () => {
+    // The real host method reads `this` (its admission helpers). Extracting it
+    // before the call makes every real POST throw and answer 503 instead of the
+    // fence's code.
     const connection = {
       code: 401,
-      requestRejection() { return this.code },
+      admit() { return { rejection: this.code } },
     }
     const record = await runRoute(handlerFor({ connection }), { body: '{}' })
     assert.equal(record.status, 401, 'the fence answered, so `this` reached the connection')
     assert.equal(record.body, 'unauthorized')
-    const allowed = { code: undefined, requestRejection() { return this.code } }
+    const allowed = { admit() { return { peer: {} } } }
     const ok = await runRoute(handlerFor({ connection: allowed }), {})
     assert.equal(ok.status, 200)
   })
 
   await testAsync('the fence runs BEFORE method and body handling', async () => {
-    const hostCtx = { connection: { requestRejection: () => 401 } }
+    const hostCtx = { connection: { admit: () => ({ rejection: 401 }) } }
     const oversized = await runRoute(handlerFor(hostCtx), { body: JSON.stringify({ ownerKey: 'x'.repeat(70000) }) })
     assert.equal(oversized.status, 401, 'an unauthenticated oversized body is refused as unauthorized, not 400')
     const get = await runRoute(handlerFor(hostCtx), { method: 'GET' })
@@ -8683,7 +8701,7 @@ console.log('\n[A] unit: the terminal session route (HTTP fence, method, body, d
   })
 
   await testAsync('the route is POST and JSON only: 405 carries Allow, a missing content type is 415', async () => {
-    const hostCtx = { connection: { requestRejection: () => undefined } }
+    const hostCtx = { connection: { admit: () => ({ peer: {} }) } }
     const get = await runRoute(handlerFor(hostCtx), { method: 'GET' })
     assert.equal(get.status, 405)
     assert.deepEqual(get.headers, { Allow: 'POST' })
@@ -8695,7 +8713,7 @@ console.log('\n[A] unit: the terminal session route (HTTP fence, method, body, d
   })
 
   await testAsync('the route refuses a VALID JSON body over 64 KiB and malformed JSON with a 400', async () => {
-    const hostCtx = { connection: { requestRejection: () => undefined } }
+    const hostCtx = { connection: { admit: () => ({ peer: {} }) } }
     // A valid body: with the cap removed this would parse and dispatch (200), so the
     // assertion fails on a handler that only rejects unparseable input.
     const big = JSON.stringify({ ownerKey: 'x'.repeat(70000) })
@@ -8713,7 +8731,7 @@ console.log('\n[A] unit: the terminal session route (HTTP fence, method, body, d
   })
 
   await testAsync('sessions.list over the route answers the registry envelope; an unknown endpoint is structured', async () => {
-    const hostCtx = { connection: { requestRejection: () => undefined } }
+    const hostCtx = { connection: { admit: () => ({ peer: {} }) } }
     const list = await runRoute(handlerFor(hostCtx, { listAll: () => [], list: () => [] }), {})
     assert.equal(list.status, 200)
     assert.deepEqual(json(list), { ok: true, value: { sessions: [] } })
@@ -8725,7 +8743,7 @@ console.log('\n[A] unit: the terminal session route (HTTP fence, method, body, d
   })
 
   await testAsync('sessions.list scopes by ownerKey and sessions.tail needs a sessionId', async () => {
-    const hostCtx = { connection: { requestRejection: () => undefined } }
+    const hostCtx = { connection: { admit: () => ({ peer: {} }) } }
     const seen = []
     const dispatch = createSessionDispatch(fakeSessions({
       listAll: () => [{ sessionId: 'all' }],
@@ -8749,7 +8767,7 @@ console.log('\n[A] unit: the terminal session route (HTTP fence, method, body, d
   })
 
   await testAsync('a throwing dispatcher answers 400 once, and never writes headers twice', async () => {
-    const hostCtx = { connection: { requestRejection: () => undefined } }
+    const hostCtx = { connection: { admit: () => ({ peer: {} }) } }
     const thrown = await runRoute(createSessionRouteHandler({
       hostCtx,
       dispatch: async () => { throw new Error('dispatch exploded') },
@@ -8820,7 +8838,7 @@ console.log('\n[A] unit: the ssh row\'s hosts.test endpoint and the host probe')
     assert.equal(thrown.error.phase, 'connect')
     assert.match(thrown.error.message, /probe exploded/)
     // The same envelope over the real HTTP handler.
-    const hostCtx = { connection: { requestRejection: () => undefined } }
+    const hostCtx = { connection: { admit: () => ({ peer: {} }) } }
     const route = createHostsRouteHandler({ hostCtx, dispatch })
     const written = { status: undefined, body: undefined, headersSent: false }
     const fakeRes = {
@@ -8860,7 +8878,7 @@ console.log('\n[A] unit: the ssh row\'s hosts.test endpoint and the host probe')
     assert.equal(rejected.ok, false)
     assert.equal(rejected.error.code, 'hosts/bad-request')
     // The same endpoint over the real HTTP handler keeps the route rules.
-    const hostCtx = { connection: { requestRejection: () => undefined } }
+    const hostCtx = { connection: { admit: () => ({ peer: {} }) } }
     const route = createHostsRouteHandler({ hostCtx, dispatch })
     const written = { status: undefined, body: undefined, headersSent: false }
     const res = {
@@ -8875,8 +8893,8 @@ console.log('\n[A] unit: the ssh row\'s hosts.test endpoint and the host probe')
     assert.deepEqual(marked.at(-1), ['call-4', 'once'])
   })
 
-  await testAsync('an admitted request (dsh 0.2.3, peer as the third argument) is served, not 503', async () => {
-    // The ssh route shares the terminal route's admission contract: 0.2.3 removes
+  await testAsync('an admitted request (peer as the third argument) is served, not 503', async () => {
+    // The ssh route shares the terminal route's admission contract: dsh 0.3 has no
     // connection.requestRejection and admits the route in the web server instead.
     const dispatch = createHostsDispatch({ markApprovalScope: () => true })
     const route = createHostsRouteHandler({ hostCtx: { connection: { admit: () => ({ peer: {} }) } }, dispatch })
@@ -9197,14 +9215,15 @@ console.log('\n[B] boot integration: the terminal row over a REAL PTY (state mus
     assert.ok(seen.size > 3, 'the walk must actually follow the terminal row graph')
   })
 
-  await testAsync('the route admission adapter reads both Connection generations', async () => {
+  await testAsync('the route admission adapter reads the dsh 0.3 Connection', async () => {
     const { createRouteAdmission } = await import(libUrl('web-route-admission.js'))
     // An admitted peer (the host answered before the handler) allows the request.
     assert.equal(createRouteAdmission({})({}, { principal: 'desktop' }), undefined)
-    // `admit` answers `{ peer }` or `{ rejection }`; `requestRejection` answers a bare status.
+    // `admit` answers `{ peer }` or `{ rejection }`.
     assert.equal(createRouteAdmission({ connection: { admit: () => ({ peer: {} }) } })({}, undefined), undefined)
     assert.equal(createRouteAdmission({ connection: { admit: () => ({ rejection: 401 }) } })({}, undefined), 401)
-    assert.equal(createRouteAdmission({ connection: { requestRejection: () => 403 } })({}, undefined), 403)
+    // The removed 0.2.2 method is not consulted.
+    assert.equal(createRouteAdmission({ connection: { requestRejection: () => 403 } })({}, undefined), 503)
     // A bare numeric answer (an older stub shape) is a rejection status too.
     assert.equal(createRouteAdmission({ connection: { admit: () => 401 } })({}, undefined), 401)
     // No admission method at all, or one that throws, fails closed.
@@ -9214,8 +9233,14 @@ console.log('\n[B] boot integration: the terminal row over a REAL PTY (state mus
     const connection = { admit() { return this.rejection === 401 ? { rejection: 401 } : { peer: {} } }, rejection: 401 }
     assert.equal(createRouteAdmission({ connection })({}, undefined), 401)
     // A malformed answer fails closed instead of being read as admitted.
+    assert.equal(createRouteAdmission({ connection: { admit: () => undefined } })({}, undefined), 503,
+      'undefined is a malformed answer, not an admission')
     assert.equal(createRouteAdmission({ connection: { admit: () => null } })({}, undefined), 503)
     assert.equal(createRouteAdmission({ connection: { admit: () => ({ peer: undefined }) } })({}, undefined), 503)
+    for (const peer of [0, false, '']) {
+      assert.equal(createRouteAdmission({ connection: { admit: () => ({ peer }) } })({}, undefined), 503,
+        'a non-object peer is not an admission: ' + String(peer))
+    }
     assert.equal(createRouteAdmission({ connection: { admit: () => 600 } })({}, undefined), 503)
     // A null trailing peer is not an admission decision either.
     assert.equal(createRouteAdmission({})({}, null), 503)
@@ -13330,6 +13355,9 @@ test('no tracked file carries a real host, account, device alias or port', () =>
     // A lockfile is a hash soup: whole-word numeric checks are meaningless there,
     // and it is generated, not written by us.
     if (binary.test(rel) || rel === 'package-lock.json') continue
+    // A tracked path can already be deleted in the working tree; it is pending
+    // removal, not a sanitisation offender, and there is no content to scan.
+    if (!existsSync(join(PLUGIN, rel))) continue
     const text = readFileSync(join(PLUGIN, rel), 'utf8')
     const lower = text.toLowerCase()
     if (lower.includes(ip)) offenders.push(rel + ': host address')
