@@ -26,7 +26,7 @@ jobs:
       fail-fast: false
       matrix:
         node:
-          - 24.x
+          - 24.22.3
     env:
       # The hosted image installs WSL without a distribution. Both entries probe
       # this launcher functionally and skip only the WSL execution cases that
@@ -42,9 +42,8 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          # The pinned development runtime (dsh 0.2.2-rc.5) requires Node
-          # >=24.9.0, so the matrix carries the 24.x line only. The plugin
-          # keeps its own ^22.19.0 || >=24.0.0 range for older dsh hosts.
+          # The pinned development runtime (dsh 0.3.0-alpha.1) requires
+          # Node ^24.22.3 || >=26.13.1; CI tests the floor exactly.
           node-version: ${{ matrix.node }}
           cache: npm
 
