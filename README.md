@@ -6,7 +6,7 @@ English | [中文](README.zh.md)
 [![license](https://img.shields.io/npm/l/dsh-win-multi-bash.svg)](https://github.com/Dinosaur-MC/dsh-win-multi-bash/blob/main/LICENSE)
 [![node](https://img.shields.io/node/v/dsh-win-multi-bash.svg)](https://github.com/Dinosaur-MC/dsh-win-multi-bash/blob/main/package.json)
 [![GitHub stars](https://img.shields.io/github/stars/Dinosaur-MC/dsh-win-multi-bash.svg)](https://github.com/Dinosaur-MC/dsh-win-multi-bash/stargazers)
-![dsh ≥ 0.1.7-rc.2 < 0.3](https://img.shields.io/badge/dsh-%E2%89%A5%200.1.7--rc.2%20%3C%200.3-blue.svg)
+![dsh 0.3.x](https://img.shields.io/badge/dsh-0.3.x-blue.svg)
 ![platform: windows](https://img.shields.io/badge/platform-windows-0078d4.svg)
 ![dialects: MSYS, WSL, MSYS2, SSH](https://img.shields.io/badge/dialects-MSYS%20%7C%20WSL%20%7C%20MSYS2%20%7C%20SSH-4c1.svg)
 [![Listed on dsh-plugin.org](https://dsh-plugin.org/badges/listed.svg)](https://dsh-plugin.org/plugins/dinosaur-mc/dsh-win-multi-bash)
@@ -32,11 +32,11 @@ Only `git_bash` and `terminal` ship on. `git_bash` often runs unconfined — see
 
 ## Requirements
 
-- dsh `0.1.7-rc.2` through the `0.3` line, including `0.3` prereleases (the `engines.dsh` window).
+- dsh `0.3.x`, including `0.3` prereleases (the `engines.dsh` window).
 - Windows, and a dsh deployment that provides the published `@deepseek-ai` base packages.
 - Git Bash and/or WSL and/or MSYS2 only for the backends you enable; a missing backend never affects pwsh.
 - For `ssh_shell` / `ssh_scp`: the `ssh2` transport (an optional peer — see [The SSH transport](#the-ssh-transport-ssh2)) and a host registry under `sshShell.hosts`.
-- Node `^22.19.0 || >=24.0.0` (the range this package declares), and `pnpm` for installation.
+- Node `^24.22.3 || >=26.13.1` (the dsh 0.3 runtime requirement), and `pnpm` for installation.
 
 ## Install
 

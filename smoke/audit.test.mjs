@@ -13260,9 +13260,10 @@ console.log('\n[A] unit: repository records (bilingual pair, LF discipline, publ
   test('the manifest declares the DSH range it supports', () => {
     // Official rule: an own engines.dsh decides compatibility alone; a missing one
     // falls back to the @deepseek-ai/dsh* peers. The declared window is the supported
-    // line (0.1.7-rc.2 .. 0.3.x, including its prereleases); the -0 cap keeps
-    // 0.4 prereleases out.
-    assert.equal(manifest.engines?.dsh, '>=0.1.7-rc.2 <0.4.0-0')
+    // line (0.3.x, including its prereleases); the -0 cap keeps 0.4
+    // prereleases out. Node follows the dsh 0.3 runtime requirement.
+    assert.equal(manifest.engines?.dsh, '>=0.3.0-0 <0.4.0-0')
+    assert.equal(manifest.engines?.node, '^24.22.3 || >=26.13.1')
   })
 
   test('the published file list ships the wiring and the implementation, and no hand-wiring scripts', () => {

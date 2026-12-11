@@ -6,7 +6,7 @@
 [![license](https://img.shields.io/npm/l/dsh-win-multi-bash.svg)](https://github.com/Dinosaur-MC/dsh-win-multi-bash/blob/main/LICENSE)
 [![node](https://img.shields.io/node/v/dsh-win-multi-bash.svg)](https://github.com/Dinosaur-MC/dsh-win-multi-bash/blob/main/package.json)
 [![GitHub stars](https://img.shields.io/github/stars/Dinosaur-MC/dsh-win-multi-bash.svg)](https://github.com/Dinosaur-MC/dsh-win-multi-bash/stargazers)
-![dsh ≥ 0.1.7-rc.2 < 0.3](https://img.shields.io/badge/dsh-%E2%89%A5%200.1.7--rc.2%20%3C%200.3-blue.svg)
+![dsh 0.3.x](https://img.shields.io/badge/dsh-0.3.x-blue.svg)
 ![platform: windows](https://img.shields.io/badge/platform-windows-0078d4.svg)
 ![dialects: MSYS, WSL, MSYS2, SSH](https://img.shields.io/badge/dialects-MSYS%20%7C%20WSL%20%7C%20MSYS2%20%7C%20SSH-4c1.svg)
 [![Listed on dsh-plugin.org](https://dsh-plugin.org/badges/listed.svg)](https://dsh-plugin.org/plugins/dinosaur-mc/dsh-win-multi-bash)
@@ -32,11 +32,11 @@ DeepSeek Harness 的 Windows 多 bash 插件。**`git_bash`**（Git for Windows 
 
 ## 环境要求
 
-- dsh `0.1.7-rc.2` 到 `0.3` 线（含 `0.3` 预发布版，`engines.dsh` 窗口）。
+- dsh `0.3.x`（含 `0.3` 预发布版，`engines.dsh` 窗口）。
 - Windows，以及一个提供已发布 `@deepseek-ai` 基础包的 dsh 部署。
 - Git Bash / WSL / MSYS2 只在启用对应后端时需要；缺后端不会影响 pwsh。
 - `ssh_shell` / `ssh_scp` 需要 `ssh2` 传输层（可选 peer，见下文「SSH 传输层」）与 `sshShell.hosts` 下主机的仅密钥访问，主机密钥须在 `known_hosts` 中。
-- Node `^22.19.0 || >=24.0.0`（本包声明范围），安装需要 `pnpm`。
+- Node `^24.22.3 || >=26.13.1`（dsh 0.3 的运行时要求），安装需要 `pnpm`。
 
 ## 安装
 
