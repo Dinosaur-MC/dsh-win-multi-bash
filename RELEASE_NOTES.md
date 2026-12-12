@@ -1,3 +1,27 @@
+# dsh-win-multi-bash v0.9.0
+
+## New
+
+- No new tools or options.
+
+## Improvements
+
+- **Runs on dsh 0.3.x.** `engines.dsh` is `>=0.3.0-0 <0.4.0-0` (0.3 prereleases included) and `engines.node` follows the runtime: `^24.22.3 || >=26.13.1`. The development and CI baseline is dsh 0.3.0-alpha.1. The 0.2.x line is outside the declared window.
+- **Shell cards match the platform's 0.3 rows.** The collapsed row now carries the platform's `Tag` exit capsule (including a negative code and the literal `null`), a `null` exit is treated as a failure, a stopped call keeps its own row state and screen-reader text, and a spill preview keeps the generic body. The expanded body is the platform `TerminalBlock`, the inspect control uses `InspectButton` when present, and a background call draws the same command banner as the platform's own `bash`/`pwsh` rows. The settings page uses platform tokens and `Button variant="outline"`; field spacing, focus rings, hints and the host table follow the 0.3 visual shell.
+- **Dialect identity through `ShellExecutor.program`.** Git Bash and WSL report the executable their resolver found; MSYS2 inherits the Git getter; SSH returns `undefined` because it has no local executable to claim.
+- **WSL bwrap comes from `@deepseek-ai/dsh-util-bwrap`.** The vendored profile builder is gone; the plugin loads the dsh 0.3 utility as an optional peer, maps its unanchored runner rules to the anchored local rule, and translates `additionalWritableRoots` to WSL paths. A deployment without the utility degrades under `sandbox: auto` and fails loudly when bwrap is explicitly requested.
+- **Routes use dsh 0.3's `Connection.admit` only.** The legacy `requestRejection` fallback is removed; a peer the web server already admitted still passes, malformed or missing admission answers fail closed with `503`, and the unit tests cover each shape.
+- **The audit fixtures are 0.3-only.** The `dsh-tool-executor-native` and batch-`execute` branches are gone; tool discovery uses `ctx.tools.getAll()` and execution uses `ctx.tools.execute()`, with the 0.3 registry and persisted SessionData rows.
+
+## Bug fixes
+
+- **A settled empty-output call keeps the terminal card.** A single empty text result is still an output: it renders `TerminalBlock` with its "No output" placeholder instead of falling back to the generic INPUT/OUTPUT card. Only a result with no text content at all stays generic.
+
+## Compatibility
+
+- No tool name, parameter, result shape or configuration key changes. The breaking change is the runtime floor: dsh 0.2.x and Node 22 are no longer accepted, and no configuration migration is required.
+- Verified on dsh 0.3.0-alpha.1: the audit reports **711 passed, 0 failed, 2 skipped**, and the plugin smoke suite passes on both the default and pinned fixtures (`git_bash`, `wsl_bash` and `pwsh` all run).
+
 # dsh-win-multi-bash v0.8.3
 
 ## New
