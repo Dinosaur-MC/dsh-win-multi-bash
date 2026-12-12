@@ -98,7 +98,7 @@ dsh plugin --profile web add ssh2
 ## 验证
 
 ```bash
-npm ci                  # 一次：安装钉定的 0.3.0-alpha.1 开发运行时
+npm ci                  # 一次：安装钉定的 0.3.0-rc.1 开发运行时
 pnpm test               # 启动真实组合、跑真实命令、失败即判据
 pnpm run test:audit     # 完整审计套件
 DSH_AUDIT_SSH_HOST=me node smoke/prepare.mjs audit   # 可选：live SSH 往返
