@@ -10291,8 +10291,9 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     const form = new RowConfigForm(scope, terminalRow)
     const state = form.project()
     const tree = RowConfigCard({ view: 'page', t: (key) => en[key] ?? key, useRowForm: (select) => select(state), edit: () => {}, resetField: () => {}, save: () => {}, discard: () => {} })
-    const headings = flattenTree(tree).filter((node) => node.type === 'h3' && node.props?.className === 'dshwmb-group')
+    const headings = flattenTree(tree).filter((node) => node.type === 'h4' && node.props?.className === 'dshwmb-group')
     assert.deepEqual(headings.map((node) => node.children[0]), ['Session', 'Output and waiting', 'Backend executables'])
+    assert.ok(headings.every((node) => node.props['aria-level'] === 4), 'the group heading sits at level 4')
     form.dispose()
   })
 
@@ -10305,7 +10306,7 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
       const tree = RowConfigCard({ view: 'page', t: (key) => en[key] ?? key, useRowForm: (select) => select(state), edit: () => {}, resetField: () => {}, save: () => {}, discard: () => {} })
       const fields = flattenTree(tree).filter((node) => node.type === 'SettingsValueField')
       assert.equal(fields.some((field) => String(field.props.id).includes('sshShell')), false, 'no SSH field is rendered')
-      const headings = flattenTree(tree).filter((node) => node.type === 'h3' && node.props?.className === 'dshwmb-group')
+      const headings = flattenTree(tree).filter((node) => node.type === 'h4' && node.props?.className === 'dshwmb-group')
       assert.deepEqual(headings.map((node) => node.children[0]), ['Session', 'Output and waiting', 'Backend executables'])
     } finally { form.dispose() }
   })
@@ -10604,7 +10605,7 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
   test('required warnings and row labels use the same placeholder the helper fills', () => {
     const rows = [blankHostRow()]
     const nodes = flattenTree(HostsEditor({ knob: { key: 'sshShell.hosts', rows, rowErrors: hostRowErrors(rows) }, disabled: false, t: (key) => en[key] ?? key, edit: () => {}, resetField: () => {} }))
-    const warnings = nodes.filter((node) => node.type === 'span' && node.props.role === 'alert').map((node) => node.children[0])
+    const warnings = nodes.filter((node) => node.type === 'span' && node.props?.className === 'dshwmb-host-error').map((node) => node.children[0])
     assert.ok(warnings.includes('Alias is required.'), 'the required sentence names the field')
     assert.equal(warnings.some((text) => text.includes('{value}')), false, 'no placeholder leaks')
     for (const dictionary of [en, zh]) {
@@ -10622,6 +10623,8 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     const nodes = flattenTree(HostsEditor(propsFor(() => saves.push(1))))
     const button = nodes.find((node) => node.props?.['data-action'] === 'save')
     assert.ok(button !== undefined, 'the table has its own Save')
+    assert.equal(button.props.variant, 'ghost', 'the in-table Save is a shortcut; the form footer owns the primary save')
+    assert.equal(nodes.filter((node) => node.props?.variant === 'primary').length, 0, 'no field control claims the page primary')
     assert.equal(button.props.disabled, false)
     button.props.onClick()
     assert.equal(saves.length, 1, 'one click is one save')
@@ -10644,7 +10647,82 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     const complete = blankHostRow()
     complete.alias = 'prod'; complete.host = 'h.example'; complete.user = 'u'; complete.keyPath = 'k'
     assert.equal(addOf([complete]).props.disabled, false, 'a valid table can add')
+    assert.equal(addOf([complete]).props.variant, 'outline', 'Add host is the outlined secondary action')
     assert.equal(addOf([complete, blankHostRow()]).props.disabled, true, 'one invalid row among valid ones still blocks adding')
+  })
+
+  await testAsync('a save in flight locks the host table and keeps the staged draft', async () => {
+    const { ROWS, RowConfigForm, RowConfigCard } = internals
+    const sshRow = ROWS.find((row) => row.rowId === 'win-mb-tool-ssh')
+    const scope = fakeScope()
+    let release
+    scope.mutate = () => new Promise((resolve) => { release = resolve })
+    const form = new RowConfigForm(scope, sshRow)
+    const complete = { alias: 'prod', host: 'h.example', port: '', user: 'u', keyPath: 'k', passphraseEnv: '', startupCommand: '', shellTemplate: '', connectTimeoutMs: '', approval: 'session', acceptNewHostKeys: false, default: false, description: '' }
+    form.edit('sshShell.hosts', hostObjectsFrom([complete]))
+    const pending = form.save()
+    const state = form.project()
+    assert.equal(state.saving, true, 'the save is crossing the wire')
+    const tree = RowConfigCard({ view: 'page', t: (key) => en[key] ?? key, useRowForm: (select) => select(state), edit: () => {}, resetField: () => {}, save: () => {}, discard: () => {} })
+    const nodes = flattenTree(tree)
+    // The page hands the whole table down locked: the editor is a component, so the
+    // card's element is inspected rather than the controls inside a render the stub
+    // createElement never performs (the next test renders it with disabled: true).
+    const hosts = nodes.find((node) => node.type === HostsEditor)
+    assert.ok(hosts !== undefined, 'the page still renders the host table while saving')
+    assert.equal(hosts.props.disabled, true, 'the table is locked while the write is in flight')
+    for (const field of nodes.filter((node) => node.type === 'SettingsValueField'))
+      assert.equal(field.props.disabled, true, 'every sibling field is locked too')
+    // The draft the user typed is still staged: a save in flight may not erase it.
+    const field = form.project().fields.find((entry) => entry.key === 'sshShell.hosts')
+    assert.equal(field.rows[0].alias, 'prod', 'the staged draft survives the write in flight')
+    assert.equal(form.project().dirty, true, 'the form still says there is work to save')
+    release(true)
+    await pending
+    assert.equal(form.project().dirty, false, 'an accepted save clears the draft')
+    form.dispose()
+  })
+
+  test('a disabled host table disables every control it renders', () => {
+    const row = { ...blankHostRow(), alias: 'prod', host: 'h.example', user: 'u', keyPath: 'k' }
+    const rows = [row]
+    const nodes = flattenTree(HostsEditor({ ...expandRows(rows), advancedRows: { [row.__rowId]: true }, knob: { key: 'sshShell.hosts', rows, rowErrors: hostRowErrors(rows) }, disabled: true, t: (key) => en[key] ?? key, edit: () => {}, resetField: () => {}, save: () => {} }))
+    const controls = nodes.filter((node) => node.type === 'input' || node.type === 'select' || node.type === 'textarea')
+    assert.ok(controls.length > 0, 'the open row renders its controls')
+    assert.ok(controls.every((node) => node.props.disabled === true), 'a locked table locks every input, select and textarea')
+    for (const name of ['add', 'save', 'advanced', 'test', 'remove'])
+      assert.equal(nodes.find((node) => node.props?.['data-action'] === name)?.props.disabled, true, name + ' is disabled with the table')
+  })
+
+  test('host controls expose their hint and inline error through aria', () => {
+    const rows = [blankHostRow()]
+    const nodes = flattenTree(HostsEditor({ knob: { key: 'sshShell.hosts', rows, rowErrors: hostRowErrors(rows) }, disabled: false, t: (key) => en[key] ?? key, edit: () => {}, resetField: () => {}, advancedRows: { [rows[0].__rowId]: true } }))
+    const alias = nodes.find((node) => node.type === 'input' && node.props?.['data-field'] === 'alias')
+    assert.equal(alias.props['aria-invalid'], true, 'a required field says it is invalid')
+    const hintId = alias.props.id + '-hint'
+    const errorId = alias.props.id + '-error'
+    const described = alias.props['aria-describedby'].split(' ')
+    assert.ok(described.includes(hintId), 'the description names the hint')
+    assert.ok(described.includes(errorId), 'the description names the inline error')
+    assert.ok(nodes.some((node) => node.props?.id === hintId), 'the hint is addressable')
+    const error = nodes.find((node) => node.props?.id === errorId)
+    assert.equal(error.props.role, undefined, 'a per-field warning is not a live alert')
+    assert.equal(error.children[0], 'Alias is required.')
+    // Every control either points at ids that exist, or claims no description at all.
+    for (const control of nodes.filter((node) => node.type === 'input' || node.type === 'select' || node.type === 'textarea')) {
+      if (control.props['aria-invalid'] === true)
+        assert.ok(control.props['aria-describedby'].includes(control.props.id + '-error'), 'an invalid control names its error')
+      if (control.props['aria-describedby'] !== undefined)
+        for (const id of control.props['aria-describedby'].split(' '))
+          assert.ok(nodes.some((node) => node.props?.id === id), 'every described id exists: ' + id)
+    }
+    const select = nodes.find((node) => node.type === 'select')
+    assert.ok(select.props['aria-describedby'].includes(select.props.id + '-hint'), 'the select is described by its hint')
+    const area = nodes.find((node) => node.type === 'textarea')
+    assert.ok(area.props['aria-describedby'].includes(area.props.id + '-hint'), 'the textarea is described by its hint')
+    const port = nodes.find((node) => node.type === 'input' && node.props?.['data-field'] === 'port')
+    assert.equal(port.props['aria-invalid'], undefined, 'a valid field does not claim to be invalid')
+    assert.equal(port.props['aria-describedby'].includes(port.props.id + '-error'), false, 'a valid field names no error')
   })
 
   /** A client instance whose React stub stores state, so transitions are observable. */
@@ -10753,7 +10831,7 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
   test('an unknown validation code falls back to a generic sentence, never a placeholder', () => {
     const rows = [blankHostRow()]
     const nodes = flattenTree(HostsEditor({ knob: { key: 'sshShell.hosts', rows, rowErrors: [{ alias: 'someFutureCode' }] }, disabled: false, t: (key) => en[key] ?? key, edit: () => {}, resetField: () => {} }))
-    const warnings = nodes.filter((node) => node.type === 'span' && node.props.role === 'alert').map((node) => node.children[0])
+    const warnings = nodes.filter((node) => node.type === 'span' && node.props?.className === 'dshwmb-host-error').map((node) => node.children[0])
     assert.ok(warnings.includes('This field is invalid.'))
     assert.equal(warnings.some((text) => text.includes('{value}')), false)
   })
@@ -11282,6 +11360,12 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     assert.equal(cardState('result', { kind: 'result', content: [], isError: false }), 'ok')
     assert.equal(cardState('result', { kind: 'result', content: [], isError: true }), 'error')
     assert.equal(cardState('result', { kind: 'result', content: [], error: { code: 'interrupted' } }), 'stopped')
+    // The platform's tool-call-model treats meta.stopped as a failure too (a stopped
+    // background call settles without isError); only an object with the exact boolean
+    // counts, so an array, a string or another value cannot mark the row failed.
+    assert.equal(cardState('result', { kind: 'result', content: [], isError: false, meta: { stopped: true } }), 'error')
+    assert.equal(cardState('result', { kind: 'result', content: [], isError: false, meta: { stopped: 'true' } }), 'ok')
+    assert.equal(cardState('result', { kind: 'result', content: [], isError: false, meta: [] }), 'ok')
     assert.equal(cardOutput({ kind: 'result', content: [{ type: 'image' }] }), JSON.stringify({ type: 'image' }, null, 2), 'a non-text block is shown as JSON')
     assert.equal(cardOutput({ kind: 'result', content: [], error: { name: 'E', code: 'C' } }), 'E: C')
     assert.equal(cardInput('{"a":1}'), '{\n  "a": 1\n}')
@@ -11306,6 +11390,8 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
 
   test('the shell result markers are parsed the way the platform parses its own', () => {
     assert.deepEqual(shellStatus('out\n[exit code: 3]'), { output: 'out', exitCode: 3 })
+    assert.deepEqual(shellStatus('out\n[exit code: -2]'), { output: 'out', exitCode: -2 }, 'a negative code is a failure, not success')
+    assert.deepEqual(shellStatus('out\n[exit code: null]'), { output: 'out', exitCode: null }, 'null is an unknown code, not success')
     assert.deepEqual(shellStatus('out\n[killed by signal: SIGINT]'), { output: 'out', signal: 'SIGINT' })
     assert.deepEqual(shellStatus('out'), { output: 'out', exitCode: 0 }, 'this renderer writes the exit marker only when the code is non-zero')
   })
@@ -11316,6 +11402,27 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     const card = (block, raw = argsRaw, output = 'out') => shellCard({ toolName: 'git_bash', block }, raw, output)
     assert.deepEqual(card(settled('out')), { command: 'ls', cwd: undefined, output: 'out', exitCode: 0, signal: undefined, running: false })
     assert.equal(card(settled('o\n[exit code: 2]'), argsRaw, 'o\n[exit code: 2]').exitCode, 2)
+    assert.equal(card(settled('o\n[exit code: -2]'), argsRaw, 'o\n[exit code: -2]').exitCode, -2, 'a negative code survives parsing')
+    assert.equal(card(settled('o\n[exit code: null]'), argsRaw, 'o\n[exit code: null]').exitCode, null, 'the literal null is an unknown code')
+    // The platform's spill notice is a trailing parenthesized block opening with the
+    // standardized omission clause and carrying the locator plus guidance. A spilled
+    // result is not this command's output: the row keeps the generic body
+    // (isSpilledShellCall -> hasSpillNotice).
+    const spill = (omission, tail = 'Read the stored result.') => 'preview\n\n(' + omission + ' Full formatted result stored at: C:/tmp/spill.txt. ' + tail + ')'
+    for (const [what, text] of [
+      ['the unknown omission clause', spill('More bytes were omitted.')],
+      ['an exact omission clause', spill('Omitted 42 bytes.')],
+      ['an exact count with an images clause', spill('Omitted 42 bytes. Omitted 2 images.')],
+      ['an empty omission clause', spill('')],
+      ['notice-only output', '(More bytes were omitted. Full formatted result stored at: C:/tmp/spill.txt. Read the stored result.)'],
+    ]) assert.equal(card(settled(text), argsRaw, text), null, what + ' must be recognized as a spill notice')
+    // The recognition is the platform's shape, not a substring: a parenthesized tail,
+    // a non-platform omission clause, or a notice that is not final is ordinary output.
+    assert.notEqual(card(settled('out\n\n(not a spill)'), argsRaw, 'out\n\n(not a spill)'), null, 'a parenthesized tail without the locator is ordinary output')
+    assert.notEqual(card(settled(spill('not the platform omission wording.')), argsRaw, spill('not the platform omission wording.')), null, 'a non-platform clause is not a spill')
+    assert.notEqual(card(settled(spill('More bytes were omitted.') + '\ntrailing text'), argsRaw, spill('More bytes were omitted.') + '\ntrailing text'), null, 'a notice that is not at the end is not a spill')
+    assert.notEqual(card(settled('preview\n\n(More bytes were omitted. Full formatted result stored at: C:/tmp/spill.txt)'), argsRaw, 'preview\n\n(More bytes were omitted. Full formatted result stored at: C:/tmp/spill.txt)'), null, 'a locator without guidance is not a spill')
+    assert.notEqual(card(settled(spill('Omitted 0 images.')), argsRaw, spill('Omitted 0 images.')), null, 'the images clause alone is not an omission clause')
     assert.deepEqual(card({ phase: 'start', argsRaw }, argsRaw, null), { command: 'ls', cwd: undefined, output: undefined, exitCode: undefined, signal: undefined, running: true }, 'a running call already shows the command line')
     // The platform renders a background shell call as the same card with `background: true`:
     // header only, no status and no output. It is not the generic INPUT/OUTPUT body.
@@ -11339,6 +11446,8 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     // settled FOREGROUND call with a non-zero exit or a signal carries one.
     const zhT = (key) => zh[key] ?? key
     assert.equal(shellExitLabel(card(settled('o\n[exit code: 2]'), argsRaw, 'o\n[exit code: 2]'), zhT), '退出码 2')
+    assert.equal(shellExitLabel(card(settled('o\n[exit code: -2]'), argsRaw, 'o\n[exit code: -2]'), zhT), '退出码 -2', 'a negative code is a visible failure')
+    assert.equal(shellExitLabel(card(settled('o\n[exit code: null]'), argsRaw, 'o\n[exit code: null]'), zhT), '未正常退出', 'an unknown code carries its own label, not success')
     assert.equal(shellExitLabel(card(settled('o\n[killed by signal: SIGINT]'), argsRaw, 'o\n[killed by signal: SIGINT]'), zhT), '信号 SIGINT')
     assert.equal(shellExitLabel(card(settled('out')), zhT), null)
     assert.equal(shellExitLabel(card(settled('out'), bgRaw, 'out'), zhT), null, 'a background ack carries no exit capsule')
@@ -11401,6 +11510,12 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     assert.equal(row.props.open, false)
     assert.equal(row.props.collapsedContent[1].type, 'TextShimmer')
     assert.equal(row.props.collapsedContent[1].children[0].children[0], 'list')
+    // The root is the platform's inspect scope, and a shell row declares the bash sample
+    // (bash-sample.tsx: data-inspect-scope data-sample="bash" data-variant="bash").
+    assert.equal(tree.props['data-inspect-scope'], true, 'the row is an inspect scope')
+    assert.equal(tree.props['data-sample'], 'bash')
+    assert.equal(tree.props['data-variant'], 'bash')
+    assert.equal(tree.props['data-state'], 'ok')
     // The slot's own `useDisclosure` is the state model: the open state comes from the
     // owner's hook, not from a private `useState` that survives the Turn. A unit call
     // without the hook uses the module's fallback shape.
@@ -11427,6 +11542,25 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     const failedRow = failedTree.children.find((child) => child && child.type === 'DisclosureRow')
     assert.equal(failedRow.props.collapsedContent[2].props.className, 'dshwmb-tool-exit', 'a non-zero exit carries the collapsed capsule')
     assert.equal(failedRow.props.collapsedContent[2].children[1], 'exit code 3')
+    // Without the platform Tag the same capsule is drawn as a span under the same class;
+    // with Tag the primitive renders it (covered by the dedicated Tag load below).
+    assert.equal(failedRow.props.collapsedContent[2].type, 'span', 'the fallback capsule is a span, not an unregistered primitive')
+    // The platform's bash-sample upgrades an otherwise successful call to error when the
+    // terminal model failed, and the hidden status text covers that state too.
+    assert.equal(failedTree.props['data-state'], 'error', 'a non-zero exit is an error state, not ok')
+    assert.equal(failedTree.children[0].props.className, 'dshwmb-tool-visuallyhidden')
+    assert.equal(failedTree.children[0].children[0], 'Failed', 'the failed state has screen-reader text')
+    const interruptedBlock = { kind: 'result', call: { argsRaw }, content: [{ type: 'text', text: 'out' }], error: { code: 'interrupted' } }
+    const stoppedTree = ToolCard({ toolName: 'git_bash', callId: 'c5', phase: 'result', cwd: 'C:/ws', t, block: interruptedBlock })
+    assert.equal(stoppedTree.props['data-state'], 'stopped')
+    assert.equal(stoppedTree.children[0].children[0], 'Stopped', 'the stopped state has screen-reader text')
+    const startBlock = { phase: 'start', argsRaw }
+    const runningTree = ToolCard({ toolName: 'git_bash', callId: 'c6', phase: 'start', cwd: 'C:/ws', t, block: startBlock })
+    assert.equal(runningTree.props['data-state'], 'running')
+    assert.equal(runningTree.children[0].children[0], 'Running')
+    const preparingTree = ToolCard({ toolName: 'git_bash', callId: 'c1', phase: 'preparing', t: (key) => key, block: { phase: 'preparing' } })
+    assert.equal(preparingTree.props['data-state'], 'preparing')
+    assert.equal(preparingTree.children[0].children[0], 'row.preparing', 'the preparing state has screen-reader text')
     // The expanded body: the platform's terminal card, then the seat's inspect button.
     const body = toolCardBody({ t, inspect: () => {} }, terminalBody(shellCard({ toolName: 'git_bash', block }, argsRaw, 'out'), t))
     assert.deepEqual(body.children.map((child) => child.type), ['TerminalBlock', 'button'])
@@ -11440,45 +11574,59 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     assert.deepEqual(io.children.map((child) => child.type), ['div', 'span', 'div'], 'input, divider, output')
     assert.equal(io.children[2].children[1].props['data-error'], '', 'a failed call paints its output in the error tone')
     assert.deepEqual(toolCardBody({ t: (key) => key, inspect: () => {} }, io).children.map((child) => child.type), ['div', 'button'])
+    assert.equal(toolCardBody({ t: (key) => key, inspect: () => {} }, io).children[1].props.className, 'dshwmb-tool-inspect')
+    assert.deepEqual(toolCardBody({ t: (key) => key }, io).children.map((child) => child.type), ['div'], 'no inspect handler, no button')
     const preparing = ToolCard({ toolName: 'git_bash', callId: 'c1', phase: 'preparing', t: (key) => key, block: { phase: 'preparing' } })
     const preparingRow = preparing.children.find((child) => child && child.type === 'DisclosureRow')
     assert.equal(preparingRow.props.expandable, false, 'no arguments exist yet, so there is nothing to expand')
     assert.equal(preparingRow.props.running, true)
   })
 
-  test('a background shell card carries the job it started, and says where the output lives', () => {
-    // A background card carries no output and no verdict, so the starter's ack line is
-    // the only thing that can point the row at the work: without it the row is a command
-    // with nothing behind it, and its expanded body would draw an empty terminal.
+  test('a background shell card expands to the same terminal banner, with no job chip', () => {
+    // The platform's background branch is the same card with background: true, and
+    // TerminalBlock itself hides status/output/copy for that model. The expanded body
+    // is therefore the SAME banner (not a custom empty block), and no job handle is
+    // drawn on the row: it stays in the tool result and the job tools.
     const bgArgs = JSON.stringify({ command: 'npm run build', run_in_background: true })
-    const result = (text) => ({ kind: 'result', call: { argsRaw: bgArgs }, content: [{ type: 'text', text }], isError: false })
-    const ack = (id, tail = '') => result(`started background job ${id}\n${tail}`)
+    const result = { kind: 'result', call: { argsRaw: bgArgs }, content: [{ type: 'text', text: 'started background job git_bash-0123456789ab\nThe command keeps running in the background.' }], isError: false }
     const t = (key) => en[key] ?? key
     const rowOf = (block) => ToolCard({ toolName: 'git_bash', callId: 'bg1', phase: 'result', cwd: 'C:/ws', t, block }).children.find((child) => child && child.type === 'DisclosureRow')
-    const row = rowOf(ack('git_bash-0123456789ab', 'The command keeps running in the background.'))
-    const chip = row.props.collapsedContent[2]
-    assert.equal(chip.props.className, 'dshwmb-tool-job', 'the job handle rides the collapsed row')
-    assert.equal(chip.props.title, en['row.backgroundHint'], 'the chip explains where the output went')
-    assert.equal(chip.children[0], 'git_bash-0123456789ab')
-    // The ack is the platform's exact line; a CRLF result still names the same job, and a
-    // settled result without one keeps the old row (no chip, no invented id).
-    assert.equal(rowOf(result('started background job git_bash-crlf\r\nThe command keeps running.')).props.collapsedContent[2].children[0], 'git_bash-crlf')
-    assert.equal(rowOf(result('started, see the job list')).props.collapsedContent[2], null, 'a result that names no job gains no chip')
-    // The expanded body names the job instead of drawing the empty terminal that a card
-    // with `output: undefined` would draw.
-    const expanded = (block) => ToolCard({ toolName: 'git_bash', callId: 'bg1', phase: 'result', cwd: 'C:/ws', t, block, useDisclosure: () => ({ expanded: true, setExpanded: () => {}, toggle: () => {} }) }).children.find((child) => child && child.type === 'DisclosureRow')
-    const body = expanded(ack('git_bash-0123456789ab')).props.children.children[0]
-    assert.equal(body.props.className, 'dshwmb-tool-bg')
-    assert.deepEqual(body.children.map((child) => child.props.className), ['dshwmb-tool-bg-hint', 'dshwmb-tool-bg-id'])
-    assert.equal(body.children[0].children[0], en['row.backgroundHint'])
-    assert.equal(body.children[1].children[0].children[0], en['row.backgroundJob'])
-    assert.equal(body.children[1].children[1].props.className, 'dshwmb-tool-bg-code')
-    assert.equal(body.children[1].children[1].children[0], 'git_bash-0123456789ab', 'the code carries the bare id')
-    const bare = expanded(result('out')).props.children.children[0]
-    assert.deepEqual(bare.children.map((child) => child.props.className), ['dshwmb-tool-bg-hint'], 'no job named, only the hint')
-    // The same two facts in Chinese; the dictionaries stay key-for-key (asserted elsewhere).
-    assert.equal(zh['row.backgroundJob'], '后台任务')
-    assert.match(zh['row.backgroundHint'], /任务列表/)
+    const row = rowOf(result)
+    assert.equal(row.props.collapsedContent[2], null, 'a background ack carries no capsule and no job chip')
+    const expanded = ToolCard({ toolName: 'git_bash', callId: 'bg1', phase: 'result', cwd: 'C:/ws', t, block: result, useDisclosure: () => ({ expanded: true, setExpanded: () => {}, toggle: () => {} }) }).children.find((child) => child && child.type === 'DisclosureRow')
+    const body = expanded.props.children.children[0]
+    assert.equal(body.type, 'TerminalBlock', 'the expanded body IS the platform terminal card')
+    assert.equal(body.props.background, true, 'the primitive draws the background banner')
+    assert.equal(body.props.className, 'dshwmb-tool-terminal')
+    assert.equal(body.props.output, undefined, 'a background ack has no output to draw')
+    assert.equal(body.props.exitCode, undefined)
+    assert.equal(body.props.running, false)
+    // The custom background block and the job chip are gone from code and CSS.
+    const css = internals.CSS
+    assert.ok(!css.includes('dshwmb-tool-bg'), 'no custom background body styles')
+    assert.ok(!css.includes('dshwmb-tool-job'), 'no job chip styles')
+    assert.equal(en['row.backgroundJob'], undefined)
+    assert.equal(en['row.backgroundHint'], undefined)
+    assert.equal(zh['row.backgroundJob'], undefined)
+    assert.equal(zh['row.backgroundHint'], undefined)
+  })
+
+  test('a settled foreground call with no output still renders the terminal card', () => {
+    // singleResultText distinguishes an empty text result from no result at all:
+    // the former is a terminal card with the primitive's No output placeholder, not
+    // the generic INPUT/OUTPUT body. Dropping the empty string here silently changed
+    // the card style for commands such as 'true' or a redirect-only script.
+    const t = (key) => en[key] ?? key
+    const argsRaw = JSON.stringify({ command: 'true' })
+    const block = { kind: 'result', call: { argsRaw }, content: [{ type: 'text', text: '' }], isError: false }
+    assert.equal(internals.cardOutput(block), '', 'an empty text result is an output, not a missing result')
+    const row = ToolCard({ toolName: 'git_bash', callId: 'empty1', phase: 'result', cwd: 'C:/ws', t, block }).children.find((child) => child && child.type === 'DisclosureRow')
+    assert.equal(row.props.expandable, true)
+    const expanded = ToolCard({ toolName: 'git_bash', callId: 'empty1', phase: 'result', cwd: 'C:/ws', t, block, useDisclosure: () => ({ expanded: true, setExpanded: () => {}, toggle: () => {} }) }).children.find((child) => child && child.type === 'DisclosureRow')
+    const body = expanded.props.children.children[0]
+    assert.equal(body.type, 'TerminalBlock', 'the empty result keeps the platform terminal card')
+    assert.equal(body.props.output, '', 'TerminalBlock receives the empty string and draws its No output placeholder')
+    assert.equal(body.props.exitCode, 0, 'the platform parser defaults a marker-less result to exit 0')
   })
 
   test('each card primitive on its own is load-bearing: omit one and no row is registered', () => {
@@ -11738,18 +11886,180 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
       // The platform's own injector rule is `${id}/${basename(fileId)}`
       // (packages/client/tsdown.client.ts:46), so pin the SHAPE here.
       assert.match(STYLE_ID, /^dsh-win-multi-bash\/client\.js$/, 'the style id follows the platform injector rule')
-      const noop = installStyles()
-      assert.equal(head.children.length, 1, 'a second install adds nothing')
-      noop()
-      assert.equal(head.children.length, 1, 'a no-op disposer must not remove a tag it did not install')
-      for (const effect of [...effects].reverse()) effect.disposer?.()
-      assert.equal(head.children.length, 0, 'unloading the plugin reclaims its stylesheet')
+      // A tag left by an earlier load is HMR's normal state: the new module must
+      // REPLACE it so its own CSS wins, and the old disposer (which still points at
+      // the detached tag) must not remove the new sheet.
+      const firstTag = head.children[0]
+      const firstDisposer = sheet.disposer
+      const replacement = installStyles()
+      assert.equal(head.children.length, 1, 'a second install leaves exactly one sheet')
+      assert.notEqual(head.children[0], firstTag, 'the stale sheet is replaced, not adopted')
+      firstDisposer()
+      assert.equal(head.children.length, 1, 'the old disposer cannot remove the new sheet')
+      replacement()
+      assert.equal(head.children.length, 0, 'the replacement removes its own sheet')
+      const fresh = installStyles()
+      assert.equal(head.children.length, 1, 'a later install adds its own sheet')
+      fresh()
+      assert.equal(head.children.length, 0, 'the new owner reclaims its sheet')
     } finally {
       if (had === undefined) delete globalThis.document
       else globalThis.document = had
     }
   })
 
+  test('the shell card and terminal header mirror the platform stylesheet', () => {
+    const css = internals.CSS
+    assert.equal(typeof css, 'string', 'the module joins its rule list once')
+    // Terminal card: the command keeps the authored wrapping (bash-sample.module.css:17).
+    assert.ok(css.includes('--dsl-terminal-command-whitespace:pre-wrap'), 'the terminal command must preserve whitespace')
+    // IO card: the platform ioCard grid with a subgrid section and its scrolling.
+    const io = /\.dshwmb-tool-io\{([^}]*)\}/.exec(css)
+    assert.ok(io, 'the io card rule exists')
+    assert.ok(io[1].includes('grid-template-columns:max-content minmax(0,1fr)'), 'io box is the platform grid')
+    assert.ok(io[1].includes('column-gap:14px'))
+    const section = /\.dshwmb-tool-iosection\{([^}]*)\}/.exec(css)
+    assert.ok(section, 'the io section rule exists')
+    for (const declaration of ['grid-column:1/-1', 'grid-template-columns:subgrid', 'align-items:baseline', 'padding:12px 16px', 'max-height:150px', 'overflow-y:auto'])
+      assert.ok(section[1].includes(declaration), 'io section needs ' + declaration)
+    assert.ok(css.includes('.dshwmb-tool-iosection::-webkit-scrollbar-thumb{border:2px solid transparent;background-clip:padding-box;border-radius:var(--dsw-radius-sm)}'))
+    assert.ok(css.includes('.dshwmb-tool-iosection::-webkit-scrollbar-track{margin:6px 0}'))
+    assert.match(css, /\.dshwmb-tool-iodivider\{grid-column:1\/-1;height:\.5px;background:var\(--dsw-alias-border-l2\)\}/)
+    assert.match(css, /\.dshwmb-tool-iotext\{[^}]*overflow-wrap:anywhere/)
+    // Exit capsule: the exact Tag-neutral geometry, with no outline of its own.
+    const exit = /\.dshwmb-tool-exit\{([^}]*)\}/.exec(css)
+    assert.ok(exit, 'the exit capsule rule exists')
+    for (const declaration of ['border:0', 'background:var(--dsw-alias-bg-module-platform)', 'padding:1px 8px', 'font-size:11px', 'line-height:17px', 'font-weight:500', 'border-radius:999px', 'corner-shape:round'])
+      assert.ok(exit[1].includes(declaration), 'the capsule needs ' + declaration)
+    // The summary takes its colour from the primitive: [data-error]/[data-stopped]
+    // still override, but a base colour would kill DisclosureRow's own transition.
+    const summary = /\.dshwmb-tool-summary\{([^}]*)\}/.exec(css)
+    assert.ok(summary, 'the summary rule exists')
+    assert.ok(!summary[1].includes('color:'), 'no explicit summary colour: tertiary -> secondary is the primitive transition')
+    assert.match(css, /\.dshwmb-tool-summary\[data-error\]\{color:var\(--dsw-alias-state-error-primary\)\}/)
+    assert.match(css, /\.dshwmb-tool-summary\[data-stopped\]\{color:var\(--dsw-alias-state-warn-label\)\}/)
+    // Inspect: hidden until the row is hovered on a pointer device; always visible on
+    // touch and keyboard; reduced motion disables the fade.
+    assert.match(css, /\.dshwmb-tool-inspect\{[^}]*transition:opacity 100ms ease/)
+    assert.match(css, /\.dshwmb-tool-inspect:focus-visible\{opacity:1\}/)
+    assert.match(css, /@media \(hover:hover\)\{\[data-inspect-scope\]:hover \.dshwmb-tool-inspect\{opacity:1\}/)
+    assert.match(css, /\.dshwmb-tool-inspect:hover\{background:var\(--dsw-alias-interactive-bg-hover-solid\);color:var\(--dsw-alias-label-primary\)\}/)
+    assert.match(css, /@media \(hover:none\)\{\.dshwmb-tool-inspect\{opacity:1\}\}/)
+    assert.match(css, /@media \(prefers-reduced-motion:reduce\)\{[^}]*transition:none/)
+    // Terminal header: focus rings, the hover alias, the 24px stop target, and the
+    // row geometry from the panel language.
+    assert.match(css, /\.dshwmb-term-trigger:focus-visible\{outline:var\(--dsw-focus-ring-width\) solid var\(--dsw-focus-ring-color,var\(--dsw-alias-state-business-primary\)\);outline-offset:-2px\}/)
+    const row = /\.dshwmb-term-row\{([^}]*)\}/.exec(css)
+    assert.ok(row, 'the row rule exists')
+    assert.ok(row[1].includes('padding:4px 6px'), 'row padding is the panel language')
+    assert.ok(row[1].includes('border-radius:var(--dsw-radius-sm)'))
+    assert.match(css, /\.dshwmb-term-row:hover\{background:var\(--dsw-alias-interactive-bg-hover\)\}/)
+    assert.match(css, /\.dshwmb-term-row:focus-visible\{background:var\(--dsw-alias-interactive-bg-hover\);outline:var\(--dsw-focus-ring-width\)/)
+    assert.match(css, /\.dshwmb-term-stop\{[^}]*min-width:24px;height:24px/)
+    // The custom background body and the job chip are gone, not merely unused.
+    assert.ok(!css.includes('dshwmb-tool-bg'), 'no custom background body styles')
+    assert.ok(!css.includes('dshwmb-tool-job'), 'no job chip styles')
+    assert.ok(!css.includes('dshwmb-tool-row'), 'no dead row class')
+  })
+
+  test('the settings page mirrors the platform field shell and uses only platform tokens', () => {
+    const css = internals.CSS
+    // The row is the platform's field: 12px rhythm with a hairline above, and the
+    // first field in the form carries neither.
+    const row = /\.dshwmb-row\{([^}]*)\}/.exec(css)
+    assert.ok(row, 'the row rule exists')
+    assert.ok(row[1].includes('padding:12px 0'), 'the field rhythm is 12px, not a card margin')
+    assert.equal(row[1].includes('border-top'), false, 'the divider belongs to the adjacent rule')
+    assert.equal(row[1].includes('margin'), false, 'no bottom margin survives')
+    assert.ok(css.includes('.dshwmb-row + .dshwmb-row{border-top:.5px solid var(--dsw-alias-border-l2)}'), 'adjacent fields carry the hairline')
+    assert.ok(css.includes('.dshwmb-row:first-child{padding-top:0}'), 'the first field has no top padding')
+    const hint = /\.dshwmb-hint\{([^}]*)\}/.exec(css)
+    assert.ok(hint, 'the hint rule exists')
+    for (const declaration of ['font-size:12px', 'line-height:18px', 'color:var(--dsw-alias-label-tertiary)'])
+      assert.ok(hint[1].includes(declaration), 'the hint needs ' + declaration)
+    assert.equal(hint[1].includes('opacity'), false, 'the hint is coloured, not faded')
+    // The group heading the card inserts between fields is a row of its own.
+    const group = /\.dshwmb-group\{([^}]*)\}/.exec(css)
+    assert.ok(group, 'the group heading rule exists')
+    for (const declaration of ['margin:16px 0 0', 'font-size:13px', 'font-weight:600', 'line-height:1.5', 'color:var(--dsw-alias-label-primary)'])
+      assert.ok(group[1].includes(declaration), 'the group heading needs ' + declaration)
+    // A host card sits on the second layer, and its controls are platform inputs.
+    assert.match(css, /\.dshwmb-host\{[^}]*background:var\(--dsw-alias-bg-layer-2\)/)
+    const inputs = /\.dshwmb-host-field input,\.dshwmb-host-field select,\.dshwmb-host-field textarea\{([^}]*)\}/.exec(css)
+    assert.ok(inputs, 'the host control rule exists')
+    for (const declaration of ['min-height:34px', 'padding:0 12px', 'border:.5px solid var(--dsw-alias-border-l4)', 'background:var(--dsw-alias-bg-layer-3)', 'border-radius:var(--dsw-radius-md)', 'font-size:13px', 'line-height:18px'])
+      assert.ok(inputs[1].includes(declaration), 'the host input needs ' + declaration)
+    const areas = [...css.matchAll(/\.dshwmb-host-field textarea\{([^}]*)\}/g)].map((match) => match[1])
+    assert.ok(areas.some((rule) => rule.includes('min-height:64px') && rule.includes('padding:8px 12px')), 'a textarea grows from a 64px floor with 8px vertical padding')
+    assert.match(css, /\.dshwmb-host-field input:focus-visible,\.dshwmb-host-field select:focus-visible,\.dshwmb-host-field textarea:focus-visible\{outline:none;border-color:var\(--dsw-alias-state-business-primary\)\}/, 'focus is the platform border, not a 2px brand outline')
+    assert.match(css, /\.dshwmb-host-field input\[aria-invalid='true'\],\.dshwmb-host-field select\[aria-invalid='true'\],\.dshwmb-host-field textarea\[aria-invalid='true'\]\{border-color:var\(--dsw-alias-state-error-primary\)\}/, 'an invalid control recolours its border')
+    const label = /\.dshwmb-host-field label,\.dshwmb-host-flag label\{([^}]*)\}/.exec(css)
+    assert.ok(label, 'the host label rule exists')
+    assert.ok(label[1].includes('font-size:13px') && label[1].includes('line-height:18px'), 'the label is the platform field label')
+    const hostHint = /\.dshwmb-host-hint\{([^}]*)\}/.exec(css)
+    assert.ok(hostHint, 'the host hint rule exists')
+    assert.equal(hostHint[1].includes('-webkit-line-clamp'), false, 'help text is never clamped')
+    assert.ok(hostHint[1].includes('font-size:12px') && hostHint[1].includes('line-height:18px'))
+    // The tokens below are the ones the platform does not define: each is replaced.
+    for (const token of ['--dsw-alias-fill-l1', '--dsw-alias-fill-l2', '--dsw-alias-line-border', '--dsw-alias-bg-fill-secondary', '--dsw-alias-state-warning-primary', '--dsw-font-family-mono'])
+      assert.equal(css.includes(token), false, token + ' is not a platform token')
+    assert.match(css, /\.dshwmb-term-rowline-live\{[^}]*background:var\(--dsw-alias-bg-layer-2\)/)
+    assert.match(css, /\.dshwmb-term-kind\{[^}]*background:var\(--dsw-alias-bg-layer-2\)/)
+    assert.match(css, /\.dshwmb-term-section-toggle:hover[^{]*\{background:var\(--dsw-alias-interactive-bg-hover\)/)
+    assert.match(css, /\.dshwmb-host-alias\{[^}]*background:var\(--dsw-alias-interactive-bg-hover\)/)
+    assert.match(css, /\.dshwmb-host-default\{[^}]*border:1px solid var\(--dsw-alias-border-l4\)/)
+    assert.match(css, /\.dshwmb-host-test-warning\{color:var\(--dsw-alias-state-warn-primary\)\}/)
+    assert.match(css, /\.dshwmb-host-code\{[^}]*font-family:var\(--ds-font-family-code,monospace\)/)
+  })
+
+  await testAsync('with the platform Tag and InspectButton, the row renders those primitives', async () => {
+    // The optional primitives are loaded into a FRESH module instance: the main
+    // instance's factory closes over one primitives object, so a second factory call
+    // would mutate every helper already destructured above.
+    const loaded = []
+    const previousWindow = globalThis.window
+    const previousHook = globalThis.__dshWinMbClientTest__
+    let taggedInternals
+    globalThis.window = { __ModuleLoader__: { load: (entry) => loaded.push(entry) } }
+    globalThis.__dshWinMbClientTest__ = (value) => { taggedInternals = value }
+    try {
+      await import(libUrl('client.js') + '?audit-tag')
+      // The seam call happens inside the factory, so it must run while this test's
+      // hook is still installed; restoring first left taggedInternals undefined.
+      loaded[0].factory((id) => {
+        if (id === 'react') return { createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }), useState: (initial) => [initial, () => {}], useRef: (initial) => ({ current: initial }) }
+        if (id === '@deepseek-ai/dsh-client-ui-primitives')
+          return { DisclosureRow: 'DisclosureRow', TextShimmer: 'TextShimmer', IconApiOutlineRegular: 'IconApiOutlineRegular', IconInspectOutlineRegular: 'IconInspectOutlineRegular', TerminalBlock: 'TerminalBlock', Tag: 'Tag', InspectButton: 'InspectButton' }
+        throw new Error('unexpected client require: ' + id)
+      })
+    } finally {
+      globalThis.window = previousWindow
+      globalThis.__dshWinMbClientTest__ = previousHook
+    }
+    const t = (key) => en[key] ?? key
+    const argsRaw = JSON.stringify({ command: 'false' })
+    const block = { kind: 'result', call: { argsRaw }, content: [{ type: 'text', text: 'o\n[exit code: 3]' }], isError: false }
+    const tree = taggedInternals.ToolCard({ toolName: 'git_bash', callId: 'tag1', phase: 'result', cwd: 'C:/ws', t, block })
+    const row = tree.children.find((child) => child && child.type === 'DisclosureRow')
+    assert.equal(row.props.collapsedContent[2].type, 'Tag', 'the capsule is the platform Tag')
+    assert.equal(row.props.collapsedContent[2].props.tone, 'neutral', 'the exit capsule is neutral')
+    assert.equal(row.props.collapsedContent[2].props.className, 'dshwmb-tool-exit')
+    const body = taggedInternals.toolCardBody({ t, inspect: () => {} }, taggedInternals.toolCardIo({ t }, 'ok', 'IN', 'OUT'))
+    assert.equal(body.children[1].type, 'InspectButton', 'the inspect control is the platform InspectButton')
+    assert.equal(body.children[1].props.label, 'Inspect')
+    assert.equal(body.children[1].props.className, 'dshwmb-tool-inspect')
+    // The host header tokens prefer the same optional primitive; a seat without it
+    // falls back to the equivalent span (the main module instance above proves that).
+    const taggedRow = taggedInternals.blankHostRow()
+    taggedRow.default = true
+    const hostNodes = flattenTree(taggedInternals.HostsEditor({ knob: { key: 'sshShell.hosts', rows: [taggedRow], rowErrors: [{}] }, disabled: false, t, edit: () => {}, resetField: () => {} }))
+    const aliasBadge = hostNodes.find((node) => node.type === 'Tag' && node.props?.tone === 'neutral')
+    assert.equal(aliasBadge.type, 'Tag', 'the alias chip is the platform Tag when present')
+    assert.equal(aliasBadge.props.tone, 'neutral')
+    const defaultBadge = hostNodes.find((node) => node.type === 'Tag' && node.props?.tone === 'solid')
+    assert.equal(defaultBadge.type, 'Tag', 'the default badge is the platform Tag when present')
+    assert.equal(defaultBadge.props.tone, 'solid')
+  })
   test('RowConfigCard calls the row-form hook before its view branch', () => {
     const { RowConfigCard, RowConfigForm, ROWS } = internals
     const form = new RowConfigForm(fakeScope(), ROWS[0])
