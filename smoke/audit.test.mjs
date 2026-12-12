@@ -1357,6 +1357,18 @@ console.log('\n[A] unit: backend ownership + background-job adapters')
     const hooks = processJob(async () => { throw new Error('spawn exploded') }, (p) => processOutcome(p))
     assert.deepEqual(await hooks.done, { status: 'failed', detail: 'spawn exploded' })
   })
+  testAsync('processJob: exposes the original launch failure', async () => {
+    const failure = Object.assign(new Error('spawn exploded'), { code: 'ENOENT' })
+    const hooks = processJob(async () => { throw failure }, (p) => processOutcome(p))
+    await hooks.done
+    assert.equal(hooks.failure()?.error, failure, 'the job keeps the error the starter threw')
+  })
+  testAsync('processJob: a cancel before the spawn is not a launch failure', async () => {
+    const hooks = processJob(async () => { throw new Error('aborted mid-preparation') }, (p) => processOutcome(p))
+    hooks.cancel('stop')
+    await hooks.done
+    assert.equal(hooks.failure(), undefined, 'a killed preparation is not a failed launch')
+  })
   testAsync('processJob: cancel during preparation reports killed', async () => {
     const hooks = processJob(async () => { throw new Error('aborted mid-preparation') }, (p) => processOutcome(p))
     hooks.cancel('stop')
@@ -1683,6 +1695,19 @@ console.log('\n[A] unit: job reads carry their loss/sandbox notices; the exporte
     assert.throws(() => validateShellArgs({ ...base, command: ' \t ' }, 'read-only'), /non-empty string/)
     assert.throws(() => validateShellArgs({ ...base, description: '' }, 'read-only'), /non-empty string/)
     assert.throws(() => validateShellArgs({ ...base, timeoutMs: -1 }, 'read-only'), /positive number/)
+  })
+  test('validateShellArgs: argument violations are ToolArgsError, not a bare Error', () => {
+    const base = { command: 'echo x', description: 'audit' }
+    for (const args of [{ ...base, command: ' \t ' }, { ...base, description: '' }, { ...base, timeoutMs: -1 }]) {
+      let caught
+      try {
+        validateShellArgs(args, 'read-only')
+      } catch (error) {
+        caught = error
+      }
+      assert.equal(caught?.name, 'ToolArgsError', `expected ToolArgsError for ${JSON.stringify(args)}`)
+      assert.equal(caught?.code, 'INVALID_ARGS', `expected INVALID_ARGS for ${JSON.stringify(args)}`)
+    }
   })
   testAsync('resolveSessionWorkdir: the mutable directory wins, and the legacy reading is byte-identical without it', async () => {
     const directory = join(__dirname, '..')
@@ -13021,26 +13046,21 @@ console.log('\n[B] boot integration: a background job records the tool call that
     try {
       degrade = await bootFixture(PLUGIN_ROWS(GIT_BASH), 'jobs-toolcall-degrade.yml')
       await runTests(degrade, [
-        ['a registry that rejects the field is retried without it, and the verdict is cached', async () => {
+        ['a registry that rejects toolCall fails loudly and is not retried without it', async () => {
           const jobs = degrade.get('jobs')
-          const realStart = jobs.start
-          const calls = []
+          const specs = []
           jobs.start = function (spec) {
-            calls.push([...Object.keys(spec)].sort())
-            if (spec.toolCall !== undefined) throw new Error('invalid job spec: unknown field "toolCall"')
-            return realStart.call(this, spec)
+            specs.push(spec)
+            throw new Error('invalid job spec: unknown field "toolCall"')
           }
           try {
-            const first = await execTool(degrade, 'git_bash', { command: 'echo m1-degrade', run_in_background: true })
-            assert.match(first, /started background job \S+/, first)
-            assert.equal(calls.length, 2, `one rejected attempt then a clean one: ${JSON.stringify(calls)}`)
-            assert.ok(calls[0].includes('toolCall') && !calls[1].includes('toolCall'), JSON.stringify(calls))
-            // Settled once per row: the next job does not try the field again.
-            await execTool(degrade, 'git_bash', { command: 'echo m1-degrade-2', run_in_background: true })
-            assert.equal(calls.length, 3, 'the second job must not attempt the field again')
-            assert.ok(!calls[2].includes('toolCall'))
+            const result = await execToolResult(degrade, 'git_bash', { command: 'echo m1-degrade', run_in_background: true })
+            assert.equal(result.isError, true, result.text)
+            assert.match(result.text, /unknown field "toolCall"/)
+            assert.equal(specs.length, 1, 'the same spec must not be sent again without its toolCall')
+            assert.ok(specs[0].toolCall !== undefined, 'the job spec still carries the call identity')
           } finally {
-            jobs.start = realStart
+            // The fixture's registry is discarded with its fiber.
           }
         }],
       ])
@@ -13050,7 +13070,7 @@ console.log('\n[B] boot integration: a background job records the tool call that
   }
 }
 
-console.log('\n[B] boot integration: no job registry — config decides the schema, the call fails loud')
+console.log('\n[B] boot integration: no job registry — foreground-only schema, the call fails loud')
 {
   if (!HAS_GIT_BASH) {
     skip('  … skipping no-registry fixture: no Git Bash probed on this host')
@@ -13067,12 +13087,13 @@ console.log('\n[B] boot integration: no job registry — config decides the sche
       writtenFixtures.push(patchPath)
       ctx = await bootFixture(PLUGIN_ROWS(GIT_BASH), 'no-jobs.yml', loadOverlayPatches('dsh-wmb-audit', patchPath))
       await runTests(ctx, [
-        ['without a registry the schema still advertises run_in_background', async () => {
+        ['without a registry the schema is foreground-only', async () => {
           for (const name of ['git_bash', 'wsl_bash']) {
             const schema = toolSchemas(ctx).find((candidate) => candidate.name === name)
-            assert.ok(
-              schema.parameters.properties.run_in_background !== undefined,
-              `${name}: the parameter follows enableRunInBackground, never a service read at apply time`,
+            assert.equal(
+              schema.parameters.properties.run_in_background,
+              undefined,
+              `${name}: the parameter is advertised only while a job registry is composed`,
             )
           }
         }],
@@ -13084,6 +13105,78 @@ console.log('\n[B] boot integration: no job registry — config decides the sche
           const result = await execToolResult(ctx, 'git_bash', { command: 'echo no-registry', run_in_background: true })
           assert.equal(result.isError, true)
           assert.match(`${result.text}${String(result.error)}`, /background jobs unavailable/)
+          assert.equal(result.error?.info?.name, 'ToolContextUnavailableError')
+          assert.equal(result.error?.info?.code, 'TOOL_CONTEXT_UNAVAILABLE')
+        }],
+      ])
+    } finally {
+      if (ctx) await ctx.fiber.dispose()
+    }
+  }
+}
+
+console.log('\n[B] boot integration: a job registry appearing after apply re-registers the tools')
+{
+  if (!HAS_GIT_BASH) {
+    skip('  … skipping dynamic-registry fixture: no Git Bash probed on this host')
+  } else {
+    const patchPath = join(FIXTURE_DIR, 'no-jobs-dynamic.patch.yml')
+    writeFileSync(patchPath, '- id: tasks\n  disabled: true\n\n- id: tool-jobs\n  disabled: true\n')
+    writtenFixtures.push(patchPath)
+    let ctx
+    try {
+      ctx = await bootFixture(PLUGIN_ROWS(GIT_BASH), 'no-jobs-dynamic.yml', loadOverlayPatches('dsh-wmb-audit', patchPath))
+      await runTests(ctx, [
+        ['a registry appearing later re-registers the tool with run_in_background', async () => {
+          for (const name of ['git_bash', 'wsl_bash']) {
+            const schema = toolSchemas(ctx).find((candidate) => candidate.name === name)
+            assert.equal(schema.parameters.properties.run_in_background, undefined,
+              `${name}: the initial registration has no registry`)
+          }
+          const withdraw = ctx.provide('jobs', {})
+          try {
+            await new Promise((resolve) => setTimeout(resolve, 20))
+            for (const name of ['git_bash', 'wsl_bash']) {
+              const schema = toolSchemas(ctx).find((candidate) => candidate.name === name)
+              assert.ok(schema.parameters.properties.run_in_background !== undefined,
+                `${name}: a composed registry restores the background parameter`)
+            }
+          } finally {
+            withdraw()
+            await new Promise((resolve) => setTimeout(resolve, 20))
+          }
+          for (const name of ['git_bash', 'wsl_bash']) {
+            const schema = toolSchemas(ctx).find((candidate) => candidate.name === name)
+            assert.equal(schema.parameters.properties.run_in_background, undefined,
+              `${name}: withdrawing the registry restores the foreground-only schema`)
+          }
+        }],
+      ])
+    } finally {
+      if (ctx) await ctx.fiber.dispose()
+    }
+  }
+}
+
+console.log('\n[B] boot integration: enableRunInBackground false — ToolArgsError, not a bare Error')
+{
+  if (!HAS_GIT_BASH) {
+    skip('  … skipping no-background fixture: no Git Bash probed on this host')
+  } else {
+    let ctx
+    try {
+      ctx = await bootFixture(PLUGIN_ROWS(GIT_BASH, '\n    enableRunInBackground: false'), 'no-background.yml')
+      await runTests(ctx, [
+        ['with background disabled the schema omits run_in_background', async () => {
+          const schema = toolSchemas(ctx).find((candidate) => candidate.name === 'git_bash')
+          assert.equal(schema.parameters.properties.run_in_background, undefined)
+        }],
+        ['a direct background call is an invalid-arguments failure', async () => {
+          const result = await execToolResult(ctx, 'git_bash', { command: 'echo disabled', run_in_background: true })
+          assert.equal(result.isError, true)
+          assert.match(result.text, /run_in_background is disabled/)
+          assert.equal(result.error?.info?.name, 'ToolArgsError')
+          assert.equal(result.error?.info?.code, 'INVALID_ARGS')
         }],
       ])
     } finally {
@@ -13216,9 +13309,9 @@ console.log('\n[B] boot integration: shell prompt section state matrix (one copy
 - id: tool-pwsh
   name: '@deepseek-ai/dsh-tool-pwsh'
 `, ['git_bash', 'wsl_bash'], true, true, true, undefined],
-    // No job registry composed at all: the shipped default still advertises and
-    // still guides, because `background` follows `enableRunInBackground` alone.
-    ['both tools, no job registry', () => PLUGIN_ROWS(GIT_BASH), ['git_bash', 'wsl_bash'], true, false, true, NO_JOBS_PATCHES],
+    // No job registry composed at all: the tool is foreground-only, exactly as
+    // dsh composes its own shell tools when `jobs` is absent.
+    ['both tools, no job registry', () => PLUGIN_ROWS(GIT_BASH), ['git_bash', 'wsl_bash'], true, false, false, NO_JOBS_PATCHES],
   ]
   for (const [label, rows, expectedTools, needsGit, expectPwsh, expectBackground, patches] of STATES) {
     if (needsGit && !HAS_GIT_BASH) {
