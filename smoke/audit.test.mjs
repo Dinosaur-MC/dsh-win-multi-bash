@@ -2489,8 +2489,7 @@ console.log('\n[A] unit + [B] boot: the SSH dialect (remote effects, no local sa
       maxOutputBytes: { get: () => 64000 },
       maxSpillBytes: { get: () => 64 * 1024 * 1024 },
       graceMs: { get: () => 2000 },
-      // The command path resolves an ALIAS from the row's host registry (the ssh2 pool);
-      // the single-host pins below are what the SESSION arm still reads.
+      // The command path resolves an ALIAS from the row's host registry (the ssh2 pool).
       hosts: { get: () => over.hosts ?? [sshHostEntry('h', { sshHost: over.sshHost, acceptNewHostKeys: over.acceptNewHostKeys, default: true })] },
       sshPath: { get: () => over.sshPath ?? 'ssh.exe' },
       sshHost: { get: () => (over.sshHost === undefined ? 'example.invalid' : over.sshHost) },
@@ -9429,6 +9428,10 @@ console.log('\n[B] boot integration: the terminal row over a REAL PTY (state mus
         }
         assert.ok(described.displayReason.zh.includes('本次批准只适用于这一次 open'))
         assert.ok(described.displayReason.zh.includes('C:/work/repo'))
+        assert.match(described.displayReason.en, /later commands in the same session do not ask again/)
+        assert.match(described.displayReason.en, /each new open asks again/)
+        assert.match(described.displayReason.zh, /同一会话中的后续命令不再询问/)
+        assert.match(described.displayReason.zh, /每个新会话仍会重新询问/)
         const unnamed = terminalApprovalText({ shell: 'git_bash', cwd: 'C:/work/repo' })
         assert.ok(!unnamed.displayReason.en.includes('session name'), 'an unnamed session adds no empty label')
         const unsafe = terminalApprovalText({ shell: 'git_bash', cwd: 'C:/work/a"b\nc', name: 'x\ny' })
@@ -9447,7 +9450,7 @@ console.log('\n[B] boot integration: the terminal row over a REAL PTY (state mus
         assert.ok(!en.includes('\u202e'), 'a right-to-left override cannot reorder the warning')
         assert.ok(!en.includes('\u0085'), 'a C1 next-line control cannot create a new line')
         assert.match(en, /a b c d/, 'control characters become spaces inside the directory field')
-        assert.equal((en.match(/This approval covers this open only\./g) ?? []).length, 1, 'the fixed sentence is unchanged')
+        assert.equal((en.match(/This approval covers this open only:/g) ?? []).length, 1, 'the one-open sentence appears once')
         const long = terminalApprovalText({ shell: 'git_bash', cwd: 'C:/work/' + '😀'.repeat(300), name: 'build' })
         assert.equal(long.displayReason.en.isWellFormed(), true, 'a long emoji field is clipped on code points, not half a surrogate pair')
         assert.ok(long.displayReason.en.includes('…'), 'the clipped field is marked')
@@ -9470,7 +9473,7 @@ console.log('\n[B] boot integration: the terminal row over a REAL PTY (state mus
         assert.equal(requests[0].signal, signal)
         assert.match(requests[0].displayReason.en, /unconfined PTY session/)
         for (const [outcome, pattern] of [
-          ['rejected', /user rejected/],
+          ['rejected', /was rejected/],
           ['cancelled', /was cancelled/],
           ['unavailable', /no approval channel/],
           ['allowed-always', /unexpected outcome/],
@@ -9481,7 +9484,9 @@ console.log('\n[B] boot integration: the terminal row over a REAL PTY (state mus
         await assert.rejects(() => requestTerminalOpenApproval({ get: () => undefined }, exec, details), /no approval service/)
         await assert.rejects(() => requestTerminalOpenApproval(ctx, { callId: exec.callId, signal }, details), /no agent for the approval service/)
         const throwing = { get: () => ({ request: async () => { throw new Error('socket closed') } }) }
-        await assert.rejects(() => requestTerminalOpenApproval(throwing, exec, details), /failed: socket closed No session was started/)
+        await assert.rejects(() => requestTerminalOpenApproval(throwing, exec, details), /failed: socket closed\. No session was started/)
+        const punctuated = { get: () => ({ request: async () => { throw new Error('gateway closed. ') } }) }
+        await assert.rejects(() => requestTerminalOpenApproval(punctuated, exec, details), /failed: gateway closed\. No session was started/)
         const aborter = new AbortController()
         const aborting = { get: () => ({ request: async () => { aborter.abort(); return 'allowed-once' } }) }
         await assert.rejects(() => requestTerminalOpenApproval(aborting, { agent, signal: aborter.signal }, details), (error) => error.name === 'AbortError')
@@ -9497,7 +9502,7 @@ console.log('\n[B] boot integration: the terminal row over a REAL PTY (state mus
         const call = (args, callId) => definition.execute(args, { agent, callId, signal })
         const opened = []
         try {
-          await assert.rejects(() => call({ action: 'open', name: 'approval' }, ToolCallId('approval-1')), /user rejected/)
+          await assert.rejects(() => call({ action: 'open', name: 'approval' }, ToolCallId('approval-1')), /was rejected/)
           assert.equal(requests.length, 1)
           assert.equal(requests[0].agent, agent)
           assert.equal(requests[0].callId, 'approval-1')

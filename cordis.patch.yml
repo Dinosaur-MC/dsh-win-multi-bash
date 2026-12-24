@@ -179,9 +179,9 @@
       # on a connection POOLED per host (ssh2), sends the script on stdin and
       # reports the exit status with stdout and stderr separate. A call names its
       # host with `alias`; omitting it uses the one host marked `default: true`
-      # (never "the first one"). The `terminal` row offers the same dialect for a
-      # PERSISTENT session, and THAT form is the one that drives the OpenSSH client
-      # with its own single-host pins (see the terminal row below).
+      # (never "the first one"). The `terminal` row is local-only: there is no
+      # persistent remote PTY, so use this row's `ssh_shell` (one exec channel per
+      # call) or `ssh_scp`.
       #
       # Declare the hosts this row may reach:
       #   sshShell:
@@ -207,9 +207,10 @@
     # Sessions run UNCONFINED on purpose: the terminal primitive is a different
     # provider call than `spawn`, and the windows-acl runner cannot start MSYS
     # bash at all on this host, so there is no honest way to wrap one. Every
-    # `open` reports that fact; set `terminal.allowUnconfined: false` and every
-    # open first asks the DSH approval service (only allowed-once starts it;
-    # anything else spawns nothing, and the next open asks again).
+    # `open` reports that fact; set `terminal.allowUnconfined: false` and an
+    # open first asks the DSH approval service before it may start (only
+    # allowed-once starts it; anything else spawns nothing, and a later open
+    # asks again).
     - id: win-mb-tool-terminal
       name: 'dsh-win-multi-bash/tool-terminal'
       disabled: !!js process.platform !== 'win32'
@@ -222,18 +223,9 @@
       #       maxBufferBytes: 1048576
       #       allowUnconfined: true
       #
-      # An SSH SESSION is the OpenSSH form: it does NOT read the command row's
-      # `hosts` registry, it runs a local ssh.exe against ONE target, and its pins
-      # live here. A real PTY is what lets ssh ask for a fingerprint, a password or
-      # a passphrase.
-      #   config:
-      #     terminal:
-      #       defaultShell: ssh_shell
-      #       sshShell:
-      #         sshPath: '<path to ssh.exe>'   # omit for the Windows OpenSSH client
-      #         sshHost: '<host or ssh_config alias>'
-      #         sshUser: '<user>'
-      #         sshPort: 22
-      #         acceptNewHostKeys: false       # learn an UNKNOWN key once; a CHANGED key still fails
-      #         connectTimeoutMs: 15000        # connection-phase bound (ConnectTimeout)
+      # Remote PTY sessions were removed in 0.8.0: this row serves local shells
+      # only. The old sshShell pins (sshPath, sshHost, sshUser, sshPort,
+      # acceptNewHostKeys, connectTimeoutMs) are accepted, ignored and reported
+      # once. Use ssh_shell for remote commands (one channel per call) or ssh_scp
+      # for transfers.
 
