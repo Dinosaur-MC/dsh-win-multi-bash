@@ -13687,11 +13687,37 @@ console.log('\n[A] unit: repository records (bilingual pair, LF discipline, publ
 
   test('the manifest declares the DSH range it supports', () => {
     // Official rule: an own engines.dsh decides compatibility alone; a missing one
-    // falls back to the @deepseek-ai/dsh* peers. The declared window is the supported
-    // line (0.3.x, including its prereleases); the -0 cap keeps 0.4
-    // prereleases out. Node follows the dsh 0.3 runtime requirement.
-    assert.equal(manifest.engines?.dsh, '>=0.3.0-0 <0.4.0-0')
+    // falls back to the @deepseek-ai/dsh* peers. The declared window covers the
+    // 0.3 and 0.4 lines (prereleases included); the -0 caps keep 0.5
+    // prereleases out. Node follows the dsh runtime requirement, unchanged in 0.4.
+    const dshRange = '>=0.3.0-0 <0.4.0-0 || >=0.4.0-0 <0.5.0-0'
+    assert.equal(manifest.engines?.dsh, dshRange)
     assert.equal(manifest.engines?.node, '^24.22.3 || >=26.13.1')
+    // The peer fallback must not drift from engines.dsh: if engines.dsh is ever
+    // removed, all eight @deepseek-ai/dsh* peers still have to admit the same
+    // 0.3/0.4 window. A single stale peer would make the official gate reject
+    // 0.4.0-alpha.1 in that fallback.
+    const dshPeers = [
+      '@deepseek-ai/dsh-bash-local',
+      '@deepseek-ai/dsh-llm',
+      '@deepseek-ai/dsh-sandbox',
+      '@deepseek-ai/dsh-sandbox-windows-acl',
+      '@deepseek-ai/dsh-shell',
+      '@deepseek-ai/dsh-subprocess',
+      '@deepseek-ai/dsh-tools',
+      '@deepseek-ai/dsh-util-bwrap',
+    ]
+    for (const name of dshPeers) {
+      assert.equal(manifest.peerDependencies?.[name], dshRange, `${name} must share the DSH window`)
+      assert.equal(manifest.peerDependenciesMeta?.[name]?.optional, true, `${name} must stay optional`)
+    }
+    // package-lock's root entry mirrors the manifest; assert it here so a future
+    // engines-only edit cannot leave the lockfile advertising the old window.
+    const lock = JSON.parse(readFileSync(join(PLUGIN, 'package-lock.json'), 'utf8'))
+    const lockRoot = lock.packages?.['']
+    assert.equal(lockRoot?.engines?.dsh, dshRange, 'package-lock root engines.dsh must match the manifest')
+    for (const name of dshPeers)
+      assert.equal(lockRoot?.peerDependencies?.[name], dshRange, `package-lock root ${name} must match the manifest`)
   })
 
   test('the published file list ships the wiring and the implementation, and no hand-wiring scripts', () => {

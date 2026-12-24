@@ -159,4 +159,4 @@ lib/
                     imported from @deepseek-ai/dsh-util-bwrap)
 ```
 
-No build step: `lib/` is plain ESM JS. `smoke/` and `docs/` are repository-only; `package.json`'s `files` whitelist is the publish boundary. The manifest also declares `engines.dsh` (`>=0.3.0-0 <0.4.0-0`): the runtime refuses the plugin outside that window instead of falling back to the peer list.
+No build step: `lib/` is plain ESM JS. `smoke/` and `docs/` are repository-only; `package.json`'s `files` whitelist is the publish boundary. The manifest also declares `engines.dsh` (`>=0.3.0-0 <0.4.0-0 || >=0.4.0-0 <0.5.0-0`): the runtime refuses the plugin outside that window instead of falling back to the peer list.
