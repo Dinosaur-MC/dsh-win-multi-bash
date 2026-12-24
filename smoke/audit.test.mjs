@@ -9480,22 +9480,30 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     assert.equal(typeof internals.shellCard, 'function', 'they are still reachable through the test seam')
   })
 
-  test('the session header panel registers on the declared slot when a connection exists', () => {
-    // The panel's data channel is the plugin's own `/win-mb` prefix route on the
-    // host web server (a 404/405 there falls back to Connection RPC). The header
-    // slot is declared by ui-conversation, so `slots.inject` only fires where that
-    // shell renders; the inject face carries the connection into the component.
+  test('the terminal session activity registers on sessionPanelActivities with its icon and content slots', () => {
+    // The session panel owns the section chrome, folding and the two-press stop
+    // confirmation; this bundle contributes only an activity source and the
+    // keyed icon/content slots. The data channel stays the /win-mb prefix route.
     const registered = []
+    const activities = []
+    const injections = []
     const platform = {
-      locale: { register: () => () => {}, t: (key) => key },
+      locale: { register: () => () => {}, t: (key) => key, bind: () => (key) => key },
       configForms: { get: () => ({ get: () => ({}), inject: () => ({}) }), whileServed: (rows, run) => run() },
       slots: {
         inject: (name, run) => { run(); return () => {} },
         register: (options, component) => { registered.push({ options, component }); return () => {} },
       },
       effect: (fn) => { fn(); return () => {} },
-      connection: { rpc: { call: async () => ({ sessions: [] }) } },
+      connection: { rpc: { call: async () => ({ ok: true, value: { sessions: [] } }) } },
       logger: { warn: () => {} },
+      inject: (names, run) => {
+        injections.push(names)
+        run({
+          sessionPanelActivities: { register: (activity) => { activities.push(activity); return () => {} } },
+          effect: (fn) => { fn(); return () => {} },
+        })
+      },
     }
     const panelClient = registrations[0].factory((id) => {
       if (id === 'react')
@@ -9503,26 +9511,279 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
           createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
           useState: (initial) => [initial, () => {}],
           useRef: (initial) => ({ current: initial }),
-          useCallback: (fn) => fn,
           useEffect: () => {},
-          Fragment: 'Fragment',
         }
       if (id === '@deepseek-ai/dsh-client-ui-primitives') return {}
       throw new Error('unexpected client require: ' + id)
     })
     panelClient.apply(Object.assign({ get: (name) => platform[name] }, platform))
-    const entry = registered.find((item) => item.options.name === 'conversation.session.header.actions')
-    assert.ok(entry, 'the header slot must be registered when a connection exists')
-    assert.equal(entry.options.id, 'dsh-win-multi-bash:terminal-sessions')
-    assert.equal(entry.options.order, 30, 'the panel follows the job list (order 20) in the header band')
-    // Like the job list, the control renders nothing while no session exists.
-    assert.equal(entry.component({ t: (key) => key, connection: platform.connection }), null, 'an empty registry hides the control')
-    // The hide is decided by the EMPTY LIST, not by a successful probe: a host whose
-    // channel rejects must not turn the header into an error banner either.
-    const failing = { rpc: { call: async () => { throw new Error('probe rejected') } } }
-    assert.equal(entry.component({ t: (key) => key, connection: failing }), null, 'a rejecting probe still hides the empty control')
-    const unavailable = entry.component({ t: (key) => key, sessionId: 'session-1' })
-    assert.equal(unavailable, null, 'a missing connection also renders nothing')
+    assert.deepEqual(injections, [['sessionPanelActivities']], 'the activity service is reached through the optional inject callback')
+    assert.equal(activities.length, 1, 'exactly one terminal session activity source')
+    const activity = activities[0]
+    assert.equal(activity.id, 'dsh-win-multi-bash:terminal-sessions')
+    assert.equal(activity.order, 350, 'after background jobs (300) and before computer use (400)')
+    assert.equal(activity.title(), 'terminal.panel.label')
+    assert.equal(typeof activity.observe, 'function')
+    const observation = activity.observe('session-1')
+    assert.deepEqual(observation.getSnapshot(), [], 'no session means no invented row')
+    assert.equal(typeof observation.subscribe, 'function')
+    const icon = registered.find((item) => item.options.name === 'conversation.session.panel.activity.icon')
+    assert.ok(icon, 'the activity icon slot is registered')
+    assert.equal(icon.options.key, activity.id)
+    assert.equal(typeof icon.component, 'function')
+    assert.ok(icon.component() && icon.component().type, 'the icon renders even without the optional platform glyph')
+    const content = registered.find((item) => item.options.name === 'conversation.session.panel.activity.item.content')
+    assert.ok(content, 'the activity content slot is registered')
+    assert.equal(content.options.key, activity.id)
+    assert.equal(content.options.locale, internals.NS)
+    const injected = content.options.inject()
+    assert.equal(injected.connection, platform.connection)
+    assert.equal(typeof injected.feed.observe, 'function')
+    assert.equal(typeof content.component, 'function')
+    assert.equal(content.component.name, 'TerminalActivityContent')
+    assert.ok(!registered.some((item) => item.options.name === 'conversation.session.header.actions'), 'the old self-drawn header popover is gone')
+    assert.ok(!registered.some((item) => item.options.name === 'conversation.session.header.actions' && item.options.order === 30))
+  })
+
+  test('terminal sessions map to activity states that match the host ending reasons', () => {
+    const t = (key) => en[key] ?? key
+    const stops = new Map()
+    const stopFor = (id) => { if (!stops.has(id)) stops.set(id, () => Promise.resolve(true)); return stops.get(id) }
+    const base = { shell: 'git_bash', cwd: 'C:/ws' }
+    const rows = [
+      { ...base, sessionId: 'run', name: 'build', status: 'running', startedAt: 100, lastActiveAt: 110 },
+      { ...base, sessionId: 'zero', status: 'exited', endedReason: 'exited', exitCode: 0, startedAt: 10, lastActiveAt: 20 },
+      { ...base, sessionId: 'bad', status: 'exited', endedReason: 'exited', exitCode: 3, startedAt: 11, lastActiveAt: 21 },
+      // Windows reports exit code 1 when a PTY is terminated. The reason the
+      // session ended is what the row means: an intentional close or stop is
+      // not a failed command merely because that teardown code is non-zero.
+      { ...base, sessionId: 'stop', status: 'exited', endedReason: 'stopped', exitCode: 1 },
+      { ...base, sessionId: 'idle', status: 'exited', endedReason: 'idle', exitCode: 1 },
+      { ...base, sessionId: 'closed', status: 'exited', endedReason: 'closed', exitCode: 1 },
+      { ...base, sessionId: 'gone', status: 'exited', endedReason: 'disposed', exitCode: 1 },
+      { ...base, sessionId: 'cancel', status: 'exited', endedReason: 'cancelled', exitCode: 1 },
+      { ...base, sessionId: 'transport', status: 'exited', endedReason: 'transport', exitCode: 1 },
+      { ...base, sessionId: 'startup', status: 'exited', endedReason: 'startup', exitCode: 1 },
+    ]
+    const items = internals.terminalActivityItems(rows, t, stopFor)
+    const byId = Object.fromEntries(items.map((item) => [item.id, item]))
+    assert.equal(byId.run.status, 'running')
+    assert.equal(byId.run.text, 'build')
+    assert.equal(byId.run.time, 100, 'a live row is stamped with its start time')
+    assert.equal(byId.run.weight, undefined)
+    assert.deepEqual(byId.run.action, { kind: 'expand' })
+    assert.equal(typeof byId.run.onStop, 'function')
+    assert.equal(internals.terminalActivityItems(rows, t, stopFor).find((item) => item.id === 'run').onStop, byId.run.onStop, 'the same stop handler is reused after a poll')
+    assert.equal(byId.run.details.statusText, en['terminal.panel.statusRunning'])
+    assert.equal(byId.run.details.title, 'build')
+    assert.equal(byId.zero.status, 'done')
+    assert.equal(byId.zero.weight, 0)
+    assert.equal(byId.zero.onStop, undefined)
+    assert.equal(byId.bad.status, 'failed')
+    assert.match(byId.bad.details.statusText, /3/, 'a non-zero exit names its code')
+    for (const id of ['stop', 'idle', 'cancel']) assert.equal(byId[id].status, 'canceled', id)
+    for (const id of ['closed', 'gone']) assert.equal(byId[id].status, 'inactive', id)
+    assert.equal(byId.closed.details.statusText, en['terminal.panel.statusClosed'], 'a closed session says why it stopped')
+    assert.equal(byId.stop.details.statusText, en['terminal.panel.statusStopped'])
+    assert.equal(byId.cancel.details.statusText, en['terminal.panel.statusCancelled'])
+    for (const id of ['transport', 'startup']) assert.equal(byId[id].status, 'failed', id)
+    for (const id of ['stop', 'idle', 'closed', 'gone', 'cancel', 'transport', 'startup']) assert.equal(byId[id].onStop, undefined, 'only a running row offers stop')
+    const fallback = internals.terminalActivityItems([{ sessionId: 'x', status: 'exited', cwd: 'C:/work', shell: 'git_bash' }], t)[0]
+    assert.equal(fallback.text, 'C:/work')
+    assert.deepEqual(fallback.details.description, ['git_bash'], 'the cwd is not repeated when it is already the title')
+    const bare = internals.terminalActivityItems([{ sessionId: 'x', status: 'exited' }], t)[0]
+    assert.equal(bare.text, 'x', 'the session id is the last-resort label')
+    assert.equal(bare.details.statusText, en['terminal.panel.statusExited'])
+  })
+
+  await testAsync('the terminal activity feed polls from the first listener and stops on the last', async () => {
+    const originalFetch = globalThis.fetch
+    const originalSetInterval = globalThis.setInterval
+    const originalClearInterval = globalThis.clearInterval
+    const calls = []
+    const live = { sessionId: 's1', status: 'running', shell: 'git_bash', name: 'build', cwd: 'C:/ws', startedAt: 100, lastActiveAt: 110 }
+    const stopped = { ...live, status: 'exited', endedReason: 'stopped', exitCode: null }
+    const bodies = [
+      { ok: true, value: { sessions: [live] } },
+      { ok: true, value: { sessions: [stopped] } },
+      { ok: false, error: { message: 'list exploded' } },
+      { ok: true, value: { sessions: [stopped] } },
+    ]
+    globalThis.fetch = async (url, init) => {
+      calls.push({ url, payload: JSON.parse(init.body) })
+      const body = bodies[Math.min(calls.length - 1, bodies.length - 1)]
+      return { status: 200, ok: true, headers: { get: () => 'application/json' }, json: async () => body }
+    }
+    const intervals = []
+    let cleared = 0
+    globalThis.setInterval = (fn, ms) => { intervals.push({ fn, ms }); return intervals.length }
+    globalThis.clearInterval = () => { cleared += 1 }
+    const settle = () => new Promise((resolve) => setImmediate(resolve))
+    try {
+      const t = (key) => en[key] ?? key
+      const feed = internals.createTerminalActivityFeed({ rpc: { call: async () => { throw new Error('unexpected RPC fallback') } } }, t)
+      const seen = []
+      const off = feed.subscribe('session-1', () => seen.push(feed.getSnapshot('session-1')))
+      assert.equal(intervals.length, 1, 'subscribing starts exactly one poll')
+      assert.equal(intervals[0].ms, 2000)
+      await settle()
+      assert.equal(calls.length, 1, 'the first refresh runs immediately')
+      assert.deepEqual(calls[0], { url: '/win-mb/sessions.list', payload: { ownerKey: 'session-1' } })
+      assert.equal(seen.length, 1)
+      assert.equal(seen[0][0].id, 's1')
+      assert.equal(seen[0][0].status, 'running')
+      intervals[0].fn()
+      await settle()
+      assert.equal(calls.length, 2)
+      assert.equal(seen.length, 2, 'a changed status is published once')
+      assert.equal(feed.getSnapshot('session-1')[0].status, 'canceled')
+      assert.equal(feed.getSnapshot('session-1')[0].onStop, undefined)
+      intervals[0].fn()
+      await settle()
+      assert.equal(seen.length, 3, 'a failed list surfaces as an error row')
+      assert.equal(seen[2][0].id, '__terminal_activity_error__')
+      assert.equal(seen[2][0].status, 'failed')
+      assert.match(seen[2][0].text, /list exploded/)
+      intervals[0].fn()
+      await settle()
+      assert.equal(seen.length, 4, 'the next good poll clears the error row')
+      assert.equal(seen[3][0].id, 's1')
+      const extra = []
+      const off2 = feed.subscribe('session-1', () => extra.push(1))
+      assert.equal(intervals.length, 1, 'a second subscriber shares the running poll')
+      off()
+      assert.equal(cleared, 0, 'one listener remains, so the poll continues')
+      off2()
+      assert.equal(cleared, 1, 'the last unsubscribe stops the poll')
+      assert.equal(extra.length, 0)
+    } finally {
+      globalThis.fetch = originalFetch
+      globalThis.setInterval = originalSetInterval
+      globalThis.clearInterval = originalClearInterval
+    }
+  })
+
+  await testAsync('the expanded terminal activity reads its retained tail in TerminalBlock and stops polling once settled', async () => {
+    const originalFetch = globalThis.fetch
+    const originalSetInterval = globalThis.setInterval
+    const originalClearInterval = globalThis.clearInterval
+    const states = []
+    const effects = []
+    let cursor = 0
+    let effectCursor = 0
+    let dirty = new Set()
+    let cleanups = []
+    let renderFn
+    const changed = (a, b) => a === undefined || a.length !== b.length || a.some((value, index) => !Object.is(value, b[index]))
+    const react = {
+      createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+      useState(initial) {
+        const index = cursor
+        cursor += 1
+        if (index >= states.length) states[index] = initial
+        return [states[index], (value) => { states[index] = typeof value === 'function' ? value(states[index]) : value }]
+      },
+      useEffect(fn, deps) {
+        const index = effectCursor
+        effectCursor += 1
+        const previous = effects[index]
+        if (previous === undefined || changed(previous.deps, deps)) {
+          if (previous?.cleanup) cleanups.push(previous.cleanup)
+          effects[index] = { fn, deps, cleanup: undefined }
+          dirty.add(index)
+        }
+      },
+    }
+    const render = () => {
+      cursor = 0
+      effectCursor = 0
+      dirty = new Set()
+      cleanups = []
+      const tree = renderFn()
+      for (const cleanup of cleanups) cleanup()
+      for (const index of [...dirty]) effects[index].cleanup = effects[index].fn()
+      return tree
+    }
+    let seam
+    globalThis.__dshWinMbClientTest__ = (value) => { seam = value }
+    try {
+      registrations[0].factory((id) => {
+        if (id === 'react') return react
+        if (id === '@deepseek-ai/dsh-client-ui-primitives') return { TerminalBlock: 'TerminalBlock' }
+        throw new Error('unexpected client require: ' + id)
+      })
+    } finally {
+      globalThis.__dshWinMbClientTest__ = undefined
+    }
+    const live = { id: 's1', sessionId: 's1', status: 'running', shell: 'git_bash', name: 'build', cwd: 'C:/ws' }
+    const stopped = { ...live, status: 'exited', endedReason: 'stopped' }
+    let snapshot = [live]
+    let listener
+    const feed = {
+      getSnapshot: () => snapshot,
+      subscribe: (_sessionId, fn) => { listener = fn; return () => { listener = undefined } },
+    }
+    const tailCalls = []
+    const outputs = ['hello', 'hello\nworld', 'hello\nworld\nbye']
+    globalThis.fetch = async (url, init) => {
+      tailCalls.push({ url, payload: JSON.parse(init.body) })
+      const output = outputs[Math.min(tailCalls.length - 1, outputs.length - 1)]
+      return { status: 200, ok: true, headers: { get: () => 'application/json' }, json: async () => ({ ok: true, value: { tail: { output } } }) }
+    }
+    const intervals = []
+    let cleared = 0
+    globalThis.setInterval = (fn, ms) => { intervals.push({ fn, ms }); return intervals.length }
+    globalThis.clearInterval = () => { cleared += 1 }
+    const settle = () => new Promise((resolve) => setImmediate(resolve))
+    const t = (key) => en[key] ?? key
+    const connection = {}
+    try {
+      renderFn = () => seam.TerminalActivityContent({ t, connection, sessionId: 'session-1', itemId: 's1', feed })
+      let tree = render()
+      assert.equal(typeof listener, 'function', 'the expanded body subscribes to its activity snapshot')
+      assert.equal(intervals.length, 1)
+      assert.equal(intervals[0].ms, 1500, 'a running session is polled at 1.5 s')
+      await settle()
+      tree = render()
+      let block = tree.children[0]
+      assert.equal(tree.type, 'div')
+      assert.equal(tree.props.className, 'dshwmb-term-panel')
+      assert.equal(tree.props['data-terminal-session'], 's1')
+      assert.equal(block.type, 'TerminalBlock')
+      assert.equal(block.props.command, 'build')
+      assert.equal(block.props.cwd, 'C:/ws')
+      assert.equal(block.props.running, true)
+      assert.equal(block.props.output, 'hello')
+      assert.equal(block.props.maxLines, Infinity)
+      assert.equal(block.props.copyText, 'build')
+      assert.equal(block.props.runStateDot, false)
+      assert.equal(block.props.className, 'dshwmb-term-panel-block')
+      assert.equal(typeof block.props.labels.commandLine, 'function')
+      assert.deepEqual(tailCalls[0], { url: '/win-mb/sessions.tail', payload: { sessionId: 's1' } })
+      intervals[0].fn()
+      await settle()
+      tree = render()
+      block = tree.children[0]
+      assert.equal(block.props.output, 'hello\nworld', 'the next tick replaces the retained tail')
+      assert.equal(tailCalls.length, 2)
+      snapshot = [stopped]
+      listener()
+      tree = render()
+      assert.equal(cleared, 1, 'the status flip stops the running poll first')
+      await settle()
+      tree = render()
+      block = tree.children[0]
+      assert.equal(block.props.running, false)
+      assert.equal(block.props.output, 'hello\nworld\nbye', 'a settled session gets one last tail read')
+      assert.equal(tailCalls.length, 3)
+      assert.equal(intervals.length, 1, 'no new interval is created for a settled session')
+      for (const effect of effects) if (typeof effect.cleanup === 'function') effect.cleanup()
+      assert.equal(listener, undefined)
+    } finally {
+      globalThis.fetch = originalFetch
+      globalThis.setInterval = originalSetInterval
+      globalThis.clearInterval = originalClearInterval
+    }
   })
 
   await testAsync('the session fetch falls back to RPC only when the route is absent or unreachable', async () => {
@@ -10217,7 +10478,7 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     assert.deepEqual(SHELL_TOOL_NAMES, TOOL_INSTANCES.map((instance) => instance.toolName))
     assert.equal(TERMINAL_TOOL_NAME, 'terminal')
     const rows = slotRegistrations.filter((entry) => entry.options.name === 'tool.call.toolview')
-    assert.deepEqual(rows.map((entry) => entry.options.key), [...SHELL_TOOL_NAMES, TERMINAL_TOOL_NAME])
+    assert.deepEqual(rows.map((entry) => entry.options.key), [...SHELL_TOOL_NAMES, TERMINAL_TOOL_NAME, 'ssh_scp'], 'ssh_scp gets its own alias-summary card too')
     for (const entry of rows) {
       assert.equal(entry.options.locale, internals.NS)
       assert.equal(entry.options.priority, undefined, 'a key nobody else registers needs no priority')
@@ -10238,6 +10499,20 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
       if (Array.isArray(node)) { for (const child of node) walk(child); return }
       if (typeof node === 'string') { nodes.push({ text: node }); return }
       if (typeof node !== 'object') return
+      nodes.push(node)
+      for (const child of node.children ?? []) walk(child)
+    }
+    walk(root)
+    return nodes
+  }
+  /** Flatten a React-stub tree, skipping subtrees the DOM would hide. */
+  const flattenVisible = (root) => {
+    const nodes = []
+    const walk = (node) => {
+      if (node === undefined || node === null || node.props?.hidden === true) return
+      if (Array.isArray(node)) { for (const child of node) walk(child); return }
+      if (typeof node === "string") { nodes.push({ text: node }); return }
+      if (typeof node !== "object") return
       nodes.push(node)
       for (const child of node.children ?? []) walk(child)
     }
@@ -10287,11 +10562,11 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     assert.match(en['hosts.field.startupCommand.hint'], /kept verbatim/)
     assert.match(zh['hosts.field.startupCommand.hint'], /每次调用/)
     assert.match(zh['hosts.field.startupCommand.hint'], /原样保留/)
-    assert.equal(en['hosts.clearConfirm'], 'Confirm clear')
-    assert.equal(zh['hosts.clearConfirm'], '确认清空')
+    assert.equal(en['hosts.clearConfirm'], 'Confirm restore')
+    assert.equal(zh['hosts.clearConfirm'], '确认恢复')
     // The remote sandbox copy is its own key, not the local wording.
     assert.equal(en['sshShell.requireSandbox'], undefined)
-    assert.equal(en['requireSandboxRemote.label'], 'Allow only danger-full-access runs')
+    assert.equal(en['requireSandboxRemote.label'], 'Require the danger-full-access policy')
     assert.doesNotMatch(en['requireSandboxRemote.hint'], /Local:/)
   })
 
@@ -10397,23 +10672,26 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
   test('the host table explains the flow, and every field carries a short hint', () => {
     const stored = [{ alias: 'prod', host: 'h.example', user: 'u', keyPath: 'k' }]
     const knob = { key: 'sshShell.hosts', rows: hostRowsFrom(stored), rowErrors: hostRowErrors(hostRowsFrom(stored)), overridden: true }
-    const nodes = flattenTree(HostsEditor({ knob, disabled: false, t: (key) => en[key] ?? key, edit: () => {}, resetField: () => {}, expandedRows: { [knob.rows[0].__rowId]: true } }))
+    const tree = HostsEditor({ knob, disabled: false, t: (key) => en[key] ?? key, edit: () => {}, resetField: () => {}, expandedRows: { [knob.rows[0].__rowId]: true } })
+    const nodes = flattenTree(tree)
+    const visible = flattenVisible(tree)
     const text = nodes.filter((node) => typeof node.text === 'string').map((node) => node.text).join(' ')
-    assert.match(text, /Test uses the current unsaved values/, 'the flow guidance is shown')
-    assert.match(text, /edits are written only after Save/)
+    assert.match(text, /Changes stay in this form until you choose Save/, 'the staged-edit guidance is shown')
+    assert.match(text, /Test connection uses the values shown here, including unsaved edits/)
     for (const field of HOST_FIELDS) {
       const hint = en['hosts.field.' + field.leaf + '.hint']
       assert.equal(typeof hint, 'string', field.leaf + ' has a hint')
       assert.ok(hint.length > 0 && hint.length < 200, field.leaf + ' hint stays short')
     }
     const core = HOST_FIELDS.filter((field) => field.advanced !== true)
-    const hints = nodes.filter((node) => node.props?.className === 'dshwmb-host-hint')
+    const hints = visible.filter((node) => node.props?.className === 'dshwmb-host-hint')
     assert.equal(hints.length, core.length, 'the visible fields render their hints')
     for (const hint of hints) assert.equal(hint.props.title, hint.children[0], 'the full hint is in the title attribute')
-    assert.equal(nodes.some((node) => node.props?.['data-field'] === 'passphraseEnv'), false, 'advanced fields are collapsed by default')
+    assert.equal(visible.some((node) => node.props?.['data-field'] === 'passphraseEnv'), false, 'advanced fields are collapsed by default')
+    assert.equal(nodes.some((node) => node.props?.['data-field'] === 'passphraseEnv'), true, 'the advanced fold stays mounted under hidden')
     assert.doesNotMatch(en['hosts.hint'], /\{ alias/, 'the registry hint is prose, not a schema dump')
-    assert.match(en['hosts.hint'], /ENVIRONMENT VARIABLE NAME/, 'the passphrase warning is explicit')
-    assert.match(zh['hosts.hint'], /环境变量名/)
+    assert.match(en['hosts.flow'], /environment variable/, 'the passphrase warning is explicit')
+    assert.match(zh['hosts.flow'], /环境变量名/)
   })
 
   test('the hosts card is a two-column form with full-width flags and collapsed advanced fields', () => {
@@ -10421,7 +10699,7 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     assert.match(source, /\.dshwmb-host-grid\{[^}]*grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/, 'the card is two columns')
     assert.match(source, /\.dshwmb-host-flag\{[^}]*grid-column:1\/-1/, 'flags span both columns')
     assert.match(source, /\.dshwmb-host-flag\{[^}]*display:flex/, 'a flag keeps its label on one line')
-    assert.match(source, /@media \(max-width:640px\)\{\.dshwmb-host-grid\{grid-template-columns:minmax\(0,1fr\)\}\}/, 'one column on a narrow page')
+    assert.match(source, /@media \(max-width:560px\)\{\.dshwmb-host-grid\{grid-template-columns:minmax\(0,1fr\)\}\}/, 'one column on a narrow page')
     const row = () => {
       const value = blankHostRow()
       Object.assign(value, { alias: 'prod', host: 'h.example', user: 'u', keyPath: 'k' })
@@ -10438,14 +10716,20 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     assert.ok(nodes.some((node) => node.props?.className === 'dshwmb-host-grid'), 'expanding the row shows the grid')
     const advancedButton = nodes.find((node) => node.props?.['data-action'] === 'advanced')
     assert.equal(advancedButton.props['aria-expanded'], false, 'advanced is collapsed by default')
-    assert.equal(nodes.some((node) => node.props?.['data-field'] === 'passphraseEnv'), false, 'advanced fields are not rendered yet')
-    assert.ok(nodes.filter((node) => node.props?.className === 'dshwmb-host-flag').length === 1, 'the default radio flag is rendered')
+    const collapsedBody = nodes.find((node) => node.props?.id === advancedButton.props['aria-controls'])
+    assert.equal(collapsedBody.props.hidden, true, 'advanced fields stay mounted but hidden')
+    assert.ok(nodes.some((node) => node.props?.['data-field'] === 'passphraseEnv'), 'the hidden body renders the advanced controls')
+    assert.equal(flattenVisible(stateful.mount()).filter((node) => node.props?.className === 'dshwmb-host-flag').length, 1, 'the default radio flag is visible')
     advancedButton.props.onClick()
     nodes = flattenTree(stateful.mount())
-    assert.equal(nodes.find((node) => node.props?.['data-action'] === 'advanced').props['aria-expanded'], true, 'the toggle expands')
+    const openedButton = nodes.find((node) => node.props?.['data-action'] === 'advanced')
+    assert.equal(openedButton.props['aria-expanded'], true, 'the toggle expands')
+    assert.equal(nodes.find((node) => node.props?.id === openedButton.props['aria-controls']).props.hidden, false, 'the fold body is revealed')
     assert.ok(nodes.some((node) => node.props?.['data-field'] === 'passphraseEnv'), 'advanced fields appear')
-    assert.equal(nodes.filter((node) => node.props?.className === 'dshwmb-host-flag').length, 2, 'both flags are full-width rows')
-    assert.ok(nodes.some((node) => node.props?.className === 'dshwmb-host-divider'), 'one divider marks the description')
+    assert.equal(flattenVisible(stateful.mount()).filter((node) => node.props?.className === 'dshwmb-host-flag').length, 2, 'both flags are full-width rows')
+    const classOrder = nodes.map((node) => node.props?.className)
+    assert.ok(classOrder.indexOf('dshwmb-host-grid') < classOrder.indexOf('dshwmb-host-fold'), 'advanced settings follow the main fields')
+    assert.ok(classOrder.indexOf('dshwmb-host-fold') < classOrder.indexOf('dshwmb-host-editor-actions'), 'the cancel footer sits after the fold')
     const hint = nodes.find((node) => node.props?.className === 'dshwmb-host-hint')
     assert.equal(hint.props.title, hint.children[0], 'the hint carries its full text in title')
     // A hidden advanced field with an error forces the section open.
@@ -10455,7 +10739,9 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     const brokenProps = { knob: { key: 'sshShell.hosts', rows: [broken], rowErrors: hostRowErrors([broken]) }, disabled: false, t: (key) => en[key] ?? key, edit: () => {}, resetField: () => {}, expandedRows: { [broken.__rowId]: true } }
     brokenState.begin(() => brokenState.internals.HostsEditor(brokenProps))
     const errorNodes = flattenTree(brokenState.mount())
-    assert.equal(errorNodes.find((node) => node.props?.['data-action'] === 'advanced').props['aria-expanded'], true, 'an error auto-expands the advanced section')
+    const brokenButton = errorNodes.find((node) => node.props?.['data-action'] === 'advanced')
+    assert.equal(brokenButton.props['aria-expanded'], true, 'an error auto-expands the advanced section')
+    assert.equal(errorNodes.find((node) => node.props?.id === brokenButton.props['aria-controls']).props.hidden, false, 'the error-revealed body is visible')
     assert.ok(errorNodes.some((node) => node.props?.['data-field'] === 'approvalTimeoutMs'), 'the invalid advanced field is visible')
     assert.ok(errorNodes.some((node) => node.props?.className === 'dshwmb-host-error'), 'its inline error line is visible')
   })
@@ -10533,10 +10819,10 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     assert.equal(keys[0], 'sshShell.hosts', 'the registry is the primary setting')
     assert.equal(keys[1], 'sshShell.requireSandbox', 'the only sandbox knob follows it')
     assert.equal(keys.some((key) => key === 'sshShell.sandbox' || key === 'sshShell.probeTimeoutMs' || key === 'sshShell.sandboxNotice'), false)
-    assert.equal(en['requireSandboxRemote.label'], 'Allow only danger-full-access runs')
+    assert.equal(en['requireSandboxRemote.label'], 'Require the danger-full-access policy')
     assert.doesNotMatch(en['requireSandboxRemote.hint'], /^Local:/)
   })
-  test('the hosts card renders the TABLE: one fieldset per host, no JSON text, no navigation', () => {
+  test('the hosts card renders one row card per host: a summary row expanding in place, no JSON text, no navigation', () => {
     const sshRow = ROWS.find((row) => row.rowId === 'win-mb-tool-ssh')
     const stored = [{ alias: 'prod', host: 'h.example', user: 'u', keyPath: 'k', default: true }]
     const scope = fakeScope({ value: { sshShell: { hosts: stored } }, user: { sshShell: { hosts: stored } } })
@@ -10548,7 +10834,11 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     assert.equal(editor.props.knob.kind, 'hosts')
     const rowId = editor.props.knob.rows[0].__rowId
     const nodes = flattenTree(HostsEditor({ ...editor.props, expandedRows: { [rowId]: true }, advancedRows: { [rowId]: true } }))
-    assert.equal(nodes.filter((node) => node.type === 'fieldset').length, 1, 'one card per host')
+    assert.equal(nodes.filter((node) => node.type === 'fieldset').length, 0, 'no full-page fieldset per host')
+    const cards = nodes.filter((node) => node.type === 'li' && String(node.props?.className).includes('dshwmb-host-card'))
+    assert.equal(cards.length, 1, 'one row card per host')
+    assert.equal(cards[0].props['data-row-id'], rowId)
+    assert.equal(nodes.filter((node) => node.props?.['data-role'] === 'alias').length, 1, 'the alias is its own chip')
     assert.equal(nodes.filter((node) => node.type === 'input' && node.props.type === 'radio').length, 1, 'one default radio')
     assert.equal(nodes.filter((node) => node.type === 'input' && node.props.type === 'checkbox').length, 1, 'acceptNewHostKeys is a checkbox')
     assert.equal(nodes.filter((node) => node.type === 'select').length, 1, 'approval is a select')
@@ -10558,21 +10848,29 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     assert.equal(nodes.some((node) => node.type === 'a'), false, 'no navigation')
     const text = nodes.filter((node) => typeof node.text === 'string').map((node) => node.text).join(' ')
     assert.doesNotMatch(text, /"alias"\s*:/, 'no JSON is visible')
-    assert.match(text, /Host 1/, 'the row label substitutes its number into {value}')
+    assert.doesNotMatch(text, /Host 1/, 'the numbered fieldset legend is gone')
     assert.doesNotMatch(text, /\{value\}/, 'no dictionary placeholder is rendered literally')
     form.dispose()
   })
 
   test('the hosts table adds and removes rows, staging the array each time', () => {
     const staged = []
+    const stateful = makeStatefulHostClient()
     const rows = [blankHostRow(), blankHostRow()]
+    for (const [i, row] of rows.entries()) { row.alias = 'host' + i; row.host = 'h.example'; row.user = 'u'; row.keyPath = 'k' }
     const knob = { key: 'sshShell.hosts', rows, rowErrors: hostRowErrors(rows) }
     const props = { knob, disabled: false, t: (key) => en[key] ?? key, edit: (_key, value) => staged.push(value), resetField: () => {} }
-    flattenTree(HostsEditor(props)).find((node) => node.props?.['data-action'] === 'add').props.onClick()
+    stateful.begin(() => stateful.internals.HostsEditor(props))
+    let nodes = flattenTree(stateful.mount())
+    nodes.find((node) => node.props?.['data-action'] === 'add').props.onClick()
     assert.equal(staged.at(-1).length, 3, 'add appends one host')
-    const remove = flattenTree(HostsEditor(props)).find((node) => node.props?.['data-action'] === 'remove' && node.props?.['data-row'] === 0)
-    remove.props.onClick()
-    assert.equal(staged.at(-1).length, 1, 'remove drops the row it belongs to (2 rows -> 1)')
+    nodes = flattenTree(stateful.mount())
+    nodes.find((node) => node.props?.['data-action'] === 'remove' && node.props?.['data-row'] === 0).props.onClick()
+    nodes = flattenTree(stateful.mount())
+    const confirm = nodes.find((node) => node.props?.['data-action'] === 'confirm-remove')
+    assert.ok(confirm !== undefined, 'the confirmation action is rendered')
+    confirm.props.onClick()
+    assert.equal(staged.at(-1).length, 1, 'confirming remove drops the row it belongs to (2 rows -> 1)')
   })
 
   test('each host row carries a Test connection button, disabled until the row is valid', () => {
@@ -10640,27 +10938,12 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
       assert.doesNotMatch(dictionary['hosts.required'], /\{field\}/)
     }
   })
-  test('the hosts table carries its own Save, wired to the form save action', () => {
-    const saves = []
+  test('the hosts table has no Save of its own: the SettingsForm footer is the single save entry', () => {
     const complete = blankHostRow()
     complete.alias = 'prod'; complete.host = 'h.example'; complete.user = 'u'; complete.keyPath = 'k'
-    const propsFor = (save) => ({ ...expandRows([complete]), knob: { key: 'sshShell.hosts', rows: [complete], rowErrors: hostRowErrors([complete]) }, disabled: false, t: (key) => en[key] ?? key, edit: () => {}, resetField: () => {}, save })
-    const nodes = flattenTree(HostsEditor(propsFor(() => saves.push(1))))
-    const button = nodes.find((node) => node.props?.['data-action'] === 'save')
-    assert.ok(button !== undefined, 'the table has its own Save')
-    assert.equal(button.props.variant, 'ghost', 'the in-table Save is a shortcut; the form footer owns the primary save')
+    const nodes = flattenTree(HostsEditor({ ...expandRows([complete]), knob: { key: 'sshShell.hosts', rows: [complete], rowErrors: hostRowErrors([complete]) }, disabled: false, t: (key) => en[key] ?? key, edit: () => {}, resetField: () => {}, save: () => assert.fail('the table must not own the save action') }))
+    assert.equal(nodes.find((node) => node.props?.['data-action'] === 'save'), undefined, 'the table carries no Save action')
     assert.equal(nodes.filter((node) => node.props?.variant === 'primary').length, 0, 'no field control claims the page primary')
-    assert.equal(button.props.disabled, false)
-    button.props.onClick()
-    assert.equal(saves.length, 1, 'one click is one save')
-    // A seat without the action still renders the table; its Save is inert, not a crash.
-    const bare = flattenTree(HostsEditor(propsFor(undefined)))
-    const inert = bare.find((node) => node.props?.['data-action'] === 'save')
-    assert.equal(inert.props.disabled, true)
-    inert.props.onClick()
-    // An invalid table is never written: the in-table Save refuses while any row is invalid.
-    const invalidRow = blankHostRow()
-    assert.equal(flattenTree(HostsEditor({ ...expandRows([invalidRow]), knob: { key: 'sshShell.hosts', rows: [invalidRow], rowErrors: hostRowErrors([invalidRow]) }, disabled: false, t: (key) => en[key] ?? key, edit: () => {}, resetField: () => {}, save: () => saves.push(1) })).find((node) => node.props?.['data-action'] === 'save').props.disabled, true, 'an invalid row blocks Save')
   })
 
   test('Add host is disabled while any row is invalid and re-enables when every row is valid', () => {
@@ -10673,6 +10956,10 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     complete.alias = 'prod'; complete.host = 'h.example'; complete.user = 'u'; complete.keyPath = 'k'
     assert.equal(addOf([complete]).props.disabled, false, 'a valid table can add')
     assert.equal(addOf([complete]).props.variant, 'outline', 'Add host is the outlined secondary action')
+    const addButton = addOf([complete])
+    assert.equal(addButton.props.size, 'md', 'Add host is a full-size press target')
+    assert.ok(addButton.props.icon !== undefined && addButton.props.icon !== null, 'Add host carries the plus icon')
+    assert.equal(addButton.props.className, 'dshwmb-host-add')
     assert.equal(addOf([complete, blankHostRow()]).props.disabled, true, 'one invalid row among valid ones still blocks adding')
   })
 
@@ -10715,8 +11002,11 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     const controls = nodes.filter((node) => node.type === 'input' || node.type === 'select' || node.type === 'textarea')
     assert.ok(controls.length > 0, 'the open row renders its controls')
     assert.ok(controls.every((node) => node.props.disabled === true), 'a locked table locks every input, select and textarea')
-    for (const name of ['add', 'save', 'advanced', 'test', 'remove'])
+    for (const name of ['add', 'advanced', 'test', 'remove', 'cancel-edit'])
       assert.equal(nodes.find((node) => node.props?.['data-action'] === name)?.props.disabled, true, name + ' is disabled with the table')
+    const closedNodes = flattenTree(HostsEditor({ knob: { key: 'sshShell.hosts', rows, rowErrors: hostRowErrors(rows) }, disabled: true, t: (key) => en[key] ?? key, edit: () => {}, resetField: () => {} }))
+    assert.equal(closedNodes.find((node) => node.props?.['data-action'] === 'toggle').props.disabled, true, 'Edit is disabled with the table')
+    assert.equal(nodes.find((node) => node.props?.['data-action'] === 'save'), undefined, 'the table has no Save of its own')
   })
 
   test('host controls expose their hint and inline error through aria', () => {
@@ -10839,11 +11129,11 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     let nodes = flattenTree(stateful.mount())
     nodes.find((node) => node.props?.['data-action'] === 'toggle').props.onClick()
     flattenTree(stateful.mount()).find((node) => node.props?.['data-action'] === 'test').props.onClick()
-    const clearButton = flattenTree(stateful.mount()).find((node) => node.type === 'Button' && String(node.children?.[0] ?? '').includes('Clear host table'))
+    const clearButton = flattenTree(stateful.mount()).find((node) => node.type === 'Button' && String(node.children?.[0] ?? '').includes('Restore default hosts'))
     assert.ok(clearButton !== undefined, 'the host head carries the renamed clear action')
     clearButton.props.onClick()
     assert.deepEqual(resets, [], 'the first click only arms the confirmation')
-    const confirmButton = flattenTree(stateful.mount()).find((node) => node.type === 'Button' && String(node.children?.[0] ?? '').includes('Confirm clear'))
+    const confirmButton = flattenTree(stateful.mount()).find((node) => node.type === 'Button' && String(node.children?.[0] ?? '').includes('Confirm restore'))
     assert.ok(confirmButton !== undefined, 'the confirmation action is rendered')
     confirmButton.props.onClick()
     assert.deepEqual(resets, ['sshShell.hosts'], 'the second click clears the staged registry')
@@ -10860,22 +11150,27 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     assert.ok(warnings.includes('This field is invalid.'))
     assert.equal(warnings.some((text) => text.includes('{value}')), false)
   })
-  test('a named row starts collapsed and its toggle flips aria-expanded; a blank row starts open', () => {
+  test('Edit opens a named row in place; a blank row starts open without an Edit button', () => {
     const statefulHost = makeStatefulHostClient()
     const propsFor = (rows) => ({ knob: { key: 'sshShell.hosts', rows, rowErrors: hostRowErrors(rows) }, disabled: false, t: (key) => en[key] ?? key, edit: () => {}, resetField: () => {}, save: () => {} })
     const toggleOf = (nodes) => nodes.find((node) => node.props?.['data-action'] === 'toggle')
+    const openCardOf = (nodes) => nodes.find((node) => node.type === 'li' && node.props?.['data-editing'] === 'true')
     const named = blankHostRow()
     named.alias = 'prod'; named.host = 'h.example'; named.user = 'u'; named.keyPath = 'k'
     statefulHost.begin(() => statefulHost.internals.HostsEditor(propsFor([named])))
     let nodes = flattenTree(statefulHost.mount())
     assert.equal(toggleOf(nodes).props['aria-expanded'], false, 'a named row starts collapsed')
+    assert.equal(toggleOf(nodes).props.variant, 'outline', 'Edit is the outlined secondary row action')
+    const controls = toggleOf(nodes).props['aria-controls']
     assert.equal(nodes.filter((node) => node.type === 'input').length, 0, 'a collapsed row renders no fields')
     assert.match(nodes.filter((node) => typeof node.text === 'string').map((node) => node.text).join(' '), /u@h\.example:22/, 'the collapsed header summarises the connection target')
     assert.equal(nodes.find((node) => node.props?.['data-role'] === 'alias').children[0], 'prod', 'the alias is a separate chip')
     toggleOf(nodes).props.onClick()
     nodes = flattenTree(statefulHost.mount())
-    assert.equal(toggleOf(nodes).props['aria-expanded'], true, 'the toggle flips aria-expanded')
-    assert.ok(nodes.some((node) => node.type === 'input'), 'expanding unmounts nothing but shows the fields')
+    assert.equal(toggleOf(nodes), undefined, 'the open row has no Edit button')
+    assert.equal(openCardOf(nodes).props['data-row'], 0, 'the row is open in place')
+    assert.ok(nodes.some((node) => node.props?.id === controls), 'Edit points at the editor it opens')
+    assert.ok(nodes.some((node) => node.type === 'input'), 'opening shows the fields')
     // An invalid named row stays collapsed but still reports its problem count.
     const broken = blankHostRow()
     broken.alias = 'prod'; broken.host = 'h.example'; broken.user = 'u'
@@ -10886,7 +11181,8 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     // A blank/new row is open from the start.
     statefulHost.begin(() => statefulHost.internals.HostsEditor(propsFor([blankHostRow()])))
     nodes = flattenTree(statefulHost.mount())
-    assert.equal(toggleOf(nodes).props['aria-expanded'], true, 'a blank row starts open')
+    assert.equal(toggleOf(nodes), undefined, 'a blank row starts open and offers no Edit button')
+    assert.equal(openCardOf(nodes).props['data-row'], 0)
     assert.ok(nodes.some((node) => node.type === 'input'))
   })
   test('the approval timeout is a numeric hosts field with blank/custom/range rules', () => {
@@ -10914,12 +11210,127 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     const staged = []
     const rows = [blankHostRow(), blankHostRow()]
     rows[0].alias = 'one'; rows[1].alias = 'two'; rows[0].default = true
-    const props = { ...expandRows(rows), knob: { key: 'sshShell.hosts', rows, rowErrors: hostRowErrors(rows) }, disabled: false, t: (key) => en[key] ?? key, edit: (_key, value) => staged.push(value), resetField: () => {} }
-    const radios = flattenTree(HostsEditor(props)).filter((node) => node.type === 'input' && node.props.type === 'radio')
-    assert.equal(radios.length, 2)
-    radios[1].props.onChange()
+    const base = { knob: { key: 'sshShell.hosts', rows, rowErrors: hostRowErrors(rows) }, disabled: false, t: (key) => en[key] ?? key, edit: (_key, value) => staged.push(value), resetField: () => {} }
+    const first = flattenTree(HostsEditor({ ...base, expandedRows: { [rows[0].__rowId]: true } })).filter((node) => node.type === 'input' && node.props.type === 'radio')
+    assert.equal(first.length, 1, 'only the open row renders its fields')
+    assert.equal(first[0].props.checked, true)
+    first[0].props.onChange()
+    assert.deepEqual(staged.at(-1).map((host) => host.default === true), [true, false])
+    const second = flattenTree(HostsEditor({ ...base, expandedRows: { [rows[1].__rowId]: true } })).filter((node) => node.type === 'input' && node.props.type === 'radio')
+    assert.equal(second.length, 1, 'the other row opens on its own')
+    assert.equal(second[0].props.checked, false, 'a non-default row is unchecked')
+    second[0].props.onChange()
     assert.deepEqual(staged.at(-1).map((host) => host.default === true), [false, true], 'exactly one default')
     assert.equal(staged.at(-1)[1].alias, 'two')
+  })
+
+  test('only one host is opened for editing at a time', () => {
+    const stateful = makeStatefulHostClient()
+    const rows = [blankHostRow(), blankHostRow()]
+    rows[0].alias = 'one'; rows[1].alias = 'two'
+    for (const row of rows) { row.host = 'h.example'; row.user = 'u'; row.keyPath = 'k' }
+    stateful.begin(() => stateful.internals.HostsEditor({ knob: { key: 'sshShell.hosts', rows, rowErrors: hostRowErrors(rows) }, disabled: false, t: (key) => en[key] ?? key, edit: () => {}, resetField: () => {} }))
+    let nodes = flattenTree(stateful.mount())
+    assert.equal(nodes.filter((node) => node.type === 'input').length, 0, 'both named rows start closed')
+    const openCard = (list) => list.find((node) => node.type === 'li' && node.props?.['data-editing'] === 'true')
+    nodes.find((node) => node.props?.['data-action'] === 'toggle' && node.props['data-row'] === 0).props.onClick()
+    nodes = flattenTree(stateful.mount())
+    assert.equal(openCard(nodes)?.props['data-row'], 0, 'one row is open')
+    assert.equal(nodes.filter((node) => node.props?.['data-action'] === 'toggle').length, 1, 'only the closed row still offers Edit')
+    assert.equal(nodes.filter((node) => node.props?.['data-field'] === 'host').length, 1)
+    nodes.find((node) => node.props?.['data-action'] === 'toggle' && node.props['data-row'] === 1).props.onClick()
+    nodes = flattenTree(stateful.mount())
+    assert.equal(openCard(nodes)?.props['data-row'], 1, 'opening another row closes the first')
+    assert.equal(nodes.filter((node) => node.props?.['data-action'] === 'toggle').length, 1, 'the first row offers Edit again')
+    assert.equal(nodes.find((node) => node.type === 'input' && node.props?.['data-field'] === 'host').props['data-row'], 1, 'the visible fields belong to the newly opened row')
+  })
+
+  test('Cancel restores a row to the snapshot from when its editor opened and keeps earlier staged edits', () => {
+    const stateful = makeStatefulHostClient()
+    const staged = []
+    const rows = [blankHostRow(), blankHostRow()]
+    rows[0].alias = 'prod'; rows[1].alias = 'second'
+    for (const row of rows) { row.host = 'h.example'; row.user = 'u'; row.keyPath = 'k' }
+    let current = rows
+    const props = () => ({ knob: { key: 'sshShell.hosts', rows: current, value: current, rowErrors: hostRowErrors(current) }, disabled: false, t: (key) => en[key] ?? key, edit: (_key, value) => { staged.push(value); current = value }, resetField: () => {} })
+    stateful.begin(() => stateful.internals.HostsEditor(props()))
+    let nodes = flattenTree(stateful.mount())
+    nodes.find((node) => node.props?.['data-action'] === 'toggle' && node.props['data-row'] === 0).props.onClick()
+    nodes = flattenTree(stateful.mount())
+    nodes.find((node) => node.props?.['data-row'] === 0 && node.props?.['data-field'] === 'alias').props.onChange({ target: { value: 'prod2' } })
+    assert.equal(current[0].alias, 'prod2')
+    nodes = flattenTree(stateful.mount())
+    nodes.find((node) => node.props?.['data-action'] === 'toggle' && node.props['data-row'] === 1).props.onClick()
+    nodes = flattenTree(stateful.mount())
+    nodes.find((node) => node.props?.['data-action'] === 'advanced').props.onClick()
+    nodes = flattenTree(stateful.mount())
+    assert.equal(nodes.find((node) => node.props?.['data-action'] === 'advanced').props['aria-expanded'], true)
+    nodes.find((node) => node.props?.['data-row'] === 1 && node.props?.['data-field'] === 'alias').props.onChange({ target: { value: 'changed' } })
+    assert.equal(current[1].alias, 'changed')
+    nodes = flattenTree(stateful.mount())
+    const cancel = nodes.find((node) => node.props?.['data-action'] === 'cancel-edit')
+    assert.equal(cancel.props['data-row'], 1)
+    cancel.props.onClick()
+    nodes = flattenTree(stateful.mount())
+    assert.deepEqual(current.map((row) => row.alias), ['prod2', 'second'], 'cancel discards only this editor snapshot')
+    assert.equal(staged.at(-1)[0].alias, 'prod2', 'earlier staged edits survive')
+    assert.equal(nodes.some((node) => node.props?.['data-action'] === 'cancel-edit'), false, 'the editor is closed')
+    assert.equal(nodes.some((node) => node.type === 'input'), false, 'closed rows render no inputs')
+    assert.equal(nodes.filter((node) => node.props?.['data-action'] === 'toggle').length, 2)
+    nodes.find((node) => node.props?.['data-action'] === 'toggle' && node.props['data-row'] === 1).props.onClick()
+    nodes = flattenTree(stateful.mount())
+    assert.equal(nodes.find((node) => node.props?.['data-action'] === 'advanced').props['aria-expanded'], false, 'cancel also resets the advanced fold')
+  })
+
+  test('Cancel on a newly added host removes the blank row and returns to the previous table', () => {
+    const stateful = makeStatefulHostClient()
+    const staged = []
+    const rows = [blankHostRow()]
+    rows[0].alias = 'prod'; rows[0].host = 'h.example'; rows[0].user = 'u'; rows[0].keyPath = 'k'
+    let current = rows
+    const props = () => ({ knob: { key: 'sshShell.hosts', rows: current, value: current, rowErrors: hostRowErrors(current) }, disabled: false, t: (key) => en[key] ?? key, edit: (_key, value) => { staged.push(value); current = value }, resetField: () => {} })
+    stateful.begin(() => stateful.internals.HostsEditor(props()))
+    let nodes = flattenTree(stateful.mount())
+    nodes.find((node) => node.props?.['data-action'] === 'add').props.onClick()
+    assert.equal(current.length, 2, 'Add appends a blank row and opens it')
+    nodes = flattenTree(stateful.mount())
+    assert.equal(nodes.find((node) => node.type === 'li' && node.props?.['data-editing'] === 'true').props['data-row'], 1)
+    nodes.find((node) => node.props?.['data-action'] === 'cancel-edit').props.onClick()
+    nodes = flattenTree(stateful.mount())
+    assert.equal(current.length, 1, 'Cancel drops the blank row again')
+    assert.equal(current[0].alias, 'prod')
+    assert.equal(nodes.some((node) => node.type === 'input'), false)
+    assert.equal(nodes.filter((node) => node.props?.['data-action'] === 'toggle').length, 1)
+  })
+
+  test('Cancel in a real RowConfigForm leaves no staged host change behind', () => {
+    const { ROWS, RowConfigForm } = internals
+    const sshRow = ROWS.find((row) => row.rowId === 'win-mb-tool-ssh')
+    const stored = [{ alias: 'prod', host: 'h.example', user: 'u', keyPath: 'k' }]
+    const scope = fakeScope({ value: { sshShell: { hosts: stored } }, user: { sshShell: { hosts: stored } } })
+    const form = new RowConfigForm(scope, sshRow)
+    const stateful = makeStatefulHostClient()
+    stateful.begin(() => {
+      const state = form.project()
+      const knob = state.fields.find((field) => field.key === 'sshShell.hosts')
+      return stateful.internals.HostsEditor({ knob, disabled: false, t: (key) => en[key] ?? key, edit: (key, value) => form.edit(key, value), resetField: (key) => form.resetField(key) })
+    })
+    let nodes = flattenTree(stateful.mount())
+    assert.equal(form.project().dirty, false)
+    nodes.find((node) => node.props?.['data-action'] === 'toggle').props.onClick()
+    nodes = flattenTree(stateful.mount())
+    assert.equal(form.project().dirty, false, 'opening an editor stages nothing')
+    nodes.find((node) => node.props?.['data-field'] === 'alias').props.onChange({ target: { value: 'renamed' } })
+    assert.equal(form.project().dirty, true, 'an edit stages the host table')
+    nodes = flattenTree(stateful.mount())
+    nodes.find((node) => node.props?.['data-action'] === 'cancel-edit').props.onClick()
+    nodes = flattenTree(stateful.mount())
+    assert.equal(form.project().dirty, false, 'Cancel restores the exact opening snapshot and clears the staged change')
+    const field = form.project().fields.find((entry) => entry.key === 'sshShell.hosts')
+    assert.equal(field.rows[0].alias, 'prod')
+    assert.equal(Object.hasOwn(field.value[0], 'approval'), false, 'Cancel does not add an approval default to the stored host')
+    assert.equal(scope.calls.length, 0, 'nothing is written by Cancel')
+    form.dispose()
   })
 
   test('the approval select stages trusted vs session', () => {
@@ -10962,7 +11373,7 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     assert.ok(warnings.some((text) => /1 to 65535/.test(text)), 'port error is shown')
     assert.equal(warnings.length, 2, 'only the invalid fields are flagged')
     const summary = nodes.filter((node) => node.type === 'p' && node.props.role === 'alert').map((node) => node.children[0])
-    assert.ok(summary.some((text) => /cannot be saved yet/.test(text)), 'the table states that the save is blocked')
+    assert.ok(summary.some((text) => /still need attention/.test(text)), 'the table states that the save is blocked')
   })
   /**
    * A React stub whose hooks actually work (and re-render manually), for the card's
@@ -11038,20 +11449,30 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     // A React key derived from the index would move focus/IME to a different row as
     // soon as a row above it is removed; the id must travel with the row.
     const staged = []
+    const stateful = makeStatefulHostClient()
     const rows = [blankHostRow(), blankHostRow()]
     rows[0].alias = 'one'; rows[1].alias = 'two'
-    const props = { ...expandRows(rows), knob: { key: 'sshShell.hosts', rows, rowErrors: hostRowErrors(rows) }, disabled: false, t: (key) => en[key] ?? key, edit: (_key, value) => staged.push(value), resetField: () => {} }
-    const ids = flattenTree(HostsEditor(props)).filter((node) => node.type === 'fieldset').map((node) => node.props['data-row-id'])
+    for (const row of rows) { row.host = 'h.example'; row.user = 'u'; row.keyPath = 'k' }
+    const props = { knob: { key: 'sshShell.hosts', rows, rowErrors: hostRowErrors(rows) }, disabled: false, t: (key) => en[key] ?? key, edit: (_key, value) => staged.push(value), resetField: () => {} }
+    stateful.begin(() => stateful.internals.HostsEditor(props))
+    let nodes = flattenTree(stateful.mount())
+    const ids = nodes.filter((node) => node.type === 'li' && String(node.props?.className).includes('dshwmb-host-card')).map((node) => node.props['data-row-id'])
     assert.equal(new Set(ids).size, 2, 'each row has its own id')
     assert.deepEqual(ids, rows.map((row) => row.__rowId))
-    flattenTree(HostsEditor(props)).find((node) => node.props?.['data-action'] === 'add').props.onClick()
+    nodes.find((node) => node.props?.['data-action'] === 'add').props.onClick()
     assert.equal(staged.at(-1).length, 3)
     assert.equal(new Set(staged.at(-1).map((host) => host.__rowId)).size, 3, 'the added row gets a fresh id')
-    flattenTree(HostsEditor(props)).find((node) => node.props?.['data-action'] === 'remove' && node.props['data-row'] === 0).props.onClick()
+    nodes = flattenTree(stateful.mount())
+    nodes.find((node) => node.props?.['data-action'] === 'remove' && node.props['data-row'] === 0).props.onClick()
+    nodes = flattenTree(stateful.mount())
+    assert.ok(nodes.some((node) => node.props?.['data-action'] === 'confirm-remove'), 'the confirm dialog is shown')
+    nodes.find((node) => node.props?.['data-action'] === 'confirm-remove').props.onClick()
     assert.deepEqual(staged.at(-1).map((host) => host.__rowId), [rows[1].__rowId], 'the survivor keeps its id')
     assert.equal(staged.at(-1)[0].alias, 'two', 'and its value')
-    const input = flattenTree(HostsEditor(props)).find((node) => node.props?.['data-row'] === 1 && node.props?.['data-field'] === 'alias')
-    input.props.onChange({ target: { value: 'renamed' } })
+    const editNodes = flattenTree(HostsEditor({ ...props, expandedRows: { [rows[1].__rowId]: true } }))
+    const alias = editNodes.find((node) => node.props?.['data-field'] === 'alias')
+    assert.equal(alias.props['data-row'], 1)
+    alias.props.onChange({ target: { value: 'renamed' } })
     assert.equal(staged.at(-1)[1].__rowId, rows[1].__rowId, 'editing a row keeps its id')
     assert.equal(staged.at(-1)[1].alias, 'renamed')
   })
@@ -11061,13 +11482,16 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     assert.equal(sshApprovalMatch(settled), null, 'a settled pending is not claimed')
     const nodes = flattenTree(SshApprovalCard({ matched: settled, t: (key) => en[key] ?? key }))
     const buttons = nodes.filter((node) => node.type === 'Button')
-    assert.equal(buttons.length, 3)
+    assert.equal(buttons.length, 2)
     assert.ok(buttons.every((node) => node.props.disabled === true), 'every action is disabled once settled')
+    const checkbox = nodes.filter((node) => node.type === 'Checkbox')
+    assert.equal(checkbox.length, 1, 'the remember choice stays on the card')
+    assert.equal(checkbox[0].props.disabled, true, 'and is disabled once settled')
     const text = nodes.filter((node) => typeof node.text === 'string').map((node) => node.text).join(' ')
     assert.match(text, /no longer pending/)
     assert.doesNotMatch(text, /could not be delivered/, 'a settled request is not a failed one')
   })
-  await testAsync('the SSH approval card labels three choices and sends the pending request its own answer', async () => {
+  await testAsync('the SSH approval card offers Reject and one Allow, with remember deciding its scope', async () => {
     const { SshApprovalCard, en } = internals
     const answered = []
     const marked = []
@@ -11076,23 +11500,25 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
       answer: (outcome) => { answered.push(outcome); return Promise.resolve() },
       displayReason: { en: 'ssh_shell: allow this session to use host "prod" (deploy@10.0.0.9:22)? The grant lasts until this session ends.' },
     }
-    const nodes = flattenTree(SshApprovalCard({ matched: pending, markApprovalScope: async (callId, scope) => { marked.push([callId, scope]) }, t: (key) => en[key] ?? key }))
+    const makeProps = () => ({ matched: pending, markApprovalScope: async (callId, scope) => { marked.push([callId, scope]) }, t: (key) => en[key] ?? key })
+    const nodes = flattenTree(SshApprovalCard(makeProps()))
     const buttons = nodes.filter((node) => node.type === 'Button')
-    assert.equal(buttons.length, 3, 'reject + allow once + the added session button')
-    assert.deepEqual(buttons.map((node) => node.children[0]), ['Reject', 'Allow once', 'Allow for this session'])
-    assert.deepEqual(buttons.map((node) => node.props.variant), ['outline', 'outline', 'primary'], 'the session grant is the primary action')
-    assert.equal(buttons.every((node) => node.props.disabled === false), true, 'every action is live while the request is pending')
+    assert.equal(buttons.length, 2, 'Reject + one Allow; the session scope is a remember checkbox now')
+    assert.deepEqual(buttons.map((node) => node.children[0]), ['Reject', 'Allow once'])
+    assert.deepEqual(buttons.map((node) => node.props.variant), ['outline', 'primary'], 'Allow is the only primary action')
+    assert.equal(buttons.every((node) => node.props.disabled === false), true, 'both actions are live while the request is pending')
+    const remember = nodes.find((node) => node.type === 'Checkbox')
+    assert.ok(remember !== undefined, 'the remember checkbox comes from the platform primitives')
+    assert.equal(remember.props.label, 'Remember for this session')
+    assert.equal(remember.props.checked, false, 'off by default: Allow answers once')
     const text = nodes.filter((node) => typeof node.text === 'string').map((node) => node.text).join(' ')
     assert.match(text, /host "prod" \(deploy@10\.0\.0\.9:22\)/, 'the request sentence names the alias and the target')
-    assert.match(text, /THIS session only/)
-    const click = (index) => flattenTree(SshApprovalCard({ matched: pending, markApprovalScope: async (callId, scope) => { marked.push([callId, scope]) }, t: (key) => en[key] ?? key })).filter((node) => node.type === 'Button')[index].props.onClick()
-    click(0)
-    click(1)
-    await Promise.resolve()
-    click(2)
+    assert.match(text, /This grant lasts until this session ends/)
+    flattenTree(SshApprovalCard(makeProps())).filter((node) => node.type === 'Button')[0].props.onClick()
+    flattenTree(SshApprovalCard(makeProps())).filter((node) => node.type === 'Button')[1].props.onClick()
     await new Promise((resolve) => setTimeout(resolve, 0))
-    assert.deepEqual(answered, ['rejected', 'allowed-once', 'allowed-once'], 'reject, the marked one-shot, and the session grant all answer')
-    assert.deepEqual(marked, [['call-1', 'once'], ['call-1', 'session']], 'each allow action marks its own scope; reject marks nothing')
+    assert.deepEqual(answered, ['rejected', 'allowed-once'], 'Reject sends rejected and the default Allow answers once')
+    assert.deepEqual(marked, [['call-1', 'once']], 'only the default allow marks a scope; Reject marks nothing')
   })
 
   await testAsync('the approval card keeps the platform structure, classes and keyboard contract', async () => {
@@ -11101,10 +11527,10 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     const pending = { kind: 'approval', toolName: 'ssh_shell', answerable: true, callId: 'call-9', key: 'approval-key-9', answer: (outcome) => { answered.push(outcome); return Promise.resolve() }, displayReason: { en: 'ssh_shell: allow this session to use host "prod" (deploy@10.0.0.9:22)?' } }
     const nodes = flattenTree(SshApprovalCard({ matched: pending, markApprovalScope: async () => {}, t: (key) => en[key] ?? key }))
     const classes = new Set(nodes.map((node) => node.props?.className).filter((value) => typeof value === 'string'))
-    for (const name of ['dshwmb-ap-root', 'dshwmb-ap-card', 'dshwmb-ap-strip', 'dshwmb-ap-body', 'dshwmb-ap-heading', 'dshwmb-ap-headline', 'dshwmb-ap-description', 'dshwmb-ap-action-row', 'dshwmb-ap-reject'])
+    for (const name of ['dshwmb-ap-root', 'dshwmb-ap-card', 'dshwmb-ap-strip', 'dshwmb-ap-body', 'dshwmb-ap-heading', 'dshwmb-ap-headline', 'dshwmb-ap-description', 'dshwmb-ap-action-row', 'dshwmb-ap-remember', 'dshwmb-ap-actions', 'dshwmb-ap-reject'])
       assert.ok(classes.has(name), 'the standard card structure carries ' + name)
-    const text = nodes.map((node) => (typeof node.text === 'string' ? node.text : '')).concat(nodes.map((node) => node.props?.['aria-label'] ?? '')).join(' ')
-    for (const label of ['Waiting for approval', 'Approval details', 'Reject', 'Allow once', 'Allow for this session'])
+    const text = nodes.map((node) => (typeof node.text === 'string' ? node.text : '')).concat(nodes.map((node) => node.props?.['aria-label'] ?? '')).concat(nodes.map((node) => (typeof node.props?.label === 'string' ? node.props.label : ''))).join(' ')
+    for (const label of ['Waiting for approval', 'Approval details', 'Reject', 'Allow once', 'Remember for this session'])
       assert.match(text, new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'label ' + label)
     const dot = nodes.find((node) => node.type === 'StateDot')
     assert.equal(dot.props.state, 'warning', 'the strip carries the warning dot')
@@ -11120,7 +11546,7 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     assert.deepEqual(answered, ['allowed-once', 'rejected'])
   })
 
-  await testAsync('BOTH allow actions mark their scope BEFORE answering', async () => {
+  await testAsync('the remember checkbox switches Allow to the session scope, which is marked BEFORE answering', async () => {
     const { SshApprovalCard, en } = internals
     const t = (key) => en[key] ?? key
     const order = []
@@ -11129,34 +11555,42 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     const props = { matched: pending, t, markApprovalScope: async (callId, scope) => { order.push('mark:' + callId + ':' + scope); marked.push(scope) } }
     flattenTree(SshApprovalCard(props)).filter((node) => node.type === 'Button')[1].props.onClick()
     await Promise.resolve()
-    assert.deepEqual(order, ['mark:call-7:once', 'answer:allowed-once'], 'the one-shot marks once first, then answers')
+    assert.deepEqual(order, ['mark:call-7:once', 'answer:allowed-once'], 'without remember the one-shot marks once first, then answers')
     order.length = 0
     marked.length = 0
-    flattenTree(SshApprovalCard(props)).filter((node) => node.type === 'Button')[2].props.onClick()
+    const react = makeStatefulReact()
+    const seam = makeClientInstance(react, { Button: 'Button', StateDot: 'StateDot', Checkbox: 'Checkbox' })
+    react.begin(() => seam.SshApprovalCard(props))
+    let tree = react.mount()
+    flattenTree(tree).find((node) => node.type === 'Checkbox').props.onChange(true)
+    tree = react.mount()
+    const buttons = flattenTree(tree).filter((node) => node.type === 'Button')
+    assert.equal(buttons[1].children[0], 'Allow for this session', 'remember relabels Allow as the session grant')
+    buttons[1].props.onClick()
     await Promise.resolve()
-    assert.deepEqual(order, ['mark:call-7:session', 'answer:allowed-once'], 'the session action marks session first, then answers')
+    assert.deepEqual(order, ['mark:call-7:session', 'answer:allowed-once'], 'the remembered allow marks the session scope first, then answers')
     assert.deepEqual(marked, ['session'])
   })
 
-  test('a pending without a callId disables BOTH allow actions (scope cannot be keyed) and explains why', () => {
+  test('without a usable callId the single allow action is disabled and explains why', () => {
     const { SshApprovalCard, en } = internals
     const pending = { kind: 'approval', toolName: 'ssh_shell', answerable: true, answer: async () => {}, displayReason: { en: 'allow?' } }
-    const buttons = flattenTree(SshApprovalCard({ matched: pending, markApprovalScope: async () => {}, t: (key) => en[key] ?? key })).filter((node) => node.type === 'Button')
+    const nodes = flattenTree(SshApprovalCard({ matched: pending, markApprovalScope: async () => {}, t: (key) => en[key] ?? key }))
+    const buttons = nodes.filter((node) => node.type === 'Button')
+    assert.equal(buttons.length, 2)
     assert.equal(buttons[0].props.disabled, false, 'reject needs no scope')
-    assert.equal(buttons[1].props.disabled, true, 'a one-shot cannot be keyed without a call id')
-    assert.equal(buttons[2].props.disabled, true, 'the session scope cannot be keyed either')
+    assert.equal(buttons[1].props.disabled, true, 'the allow action cannot be keyed without a call id')
     assert.match(buttons[1].props.title, /no usable call id/)
-    assert.match(buttons[2].props.title, /no usable call id/)
+    assert.equal(nodes.filter((node) => node.type === 'Checkbox').length, 1, 'the remember choice is still shown')
     // The route bound is mirrored: 257 chars is not a usable call id.
     const tooLong = { ...pending, callId: 'x'.repeat(257) }
-    const longButtons = flattenTree(SshApprovalCard({ matched: tooLong, markApprovalScope: async () => {}, t: (key) => en[key] ?? key })).filter((node) => node.type === 'Button')
-    assert.equal(longButtons[1].props.disabled, true, 'an over-long call id disables Allow once')
-    assert.equal(longButtons[2].props.disabled, true, 'an over-long call id disables the session action too')
+    const longNodes = flattenTree(SshApprovalCard({ matched: tooLong, markApprovalScope: async () => {}, t: (key) => en[key] ?? key }))
+    assert.equal(longNodes.filter((node) => node.type === 'Button')[1].props.disabled, true, 'an over-long call id disables the allow action')
   })
 
   await testAsync('a failed one-shot mark leaves the approval unanswered and shows the failure', async () => {
     const react = makeStatefulReact()
-    const seam = makeClientInstance(react, { Button: 'Button', StateDot: 'StateDot' })
+    const seam = makeClientInstance(react, { Button: 'Button', StateDot: 'StateDot', Checkbox: 'Checkbox' })
     const answered = []
     const clears = []
     let markCalls = 0
@@ -11178,7 +11612,7 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
 
   await testAsync('a failed allow answer clears its scope mark and leaves the approval pending', async () => {
     const react = makeStatefulReact()
-    const seam = makeClientInstance(react, { Button: 'Button', StateDot: 'StateDot' })
+    const seam = makeClientInstance(react, { Button: 'Button', StateDot: 'StateDot', Checkbox: 'Checkbox' })
     const answered = []
     const clears = []
     const pending = { kind: 'approval', toolName: 'ssh_shell', answerable: true, callId: 'call-clear', answer: (outcome) => { answered.push(outcome); return Promise.reject(new Error('transport died')) } }
@@ -11198,13 +11632,15 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
 
   await testAsync('a synchronous allow throw also clears the mark it just wrote', async () => {
     const react = makeStatefulReact()
-    const seam = makeClientInstance(react, { Button: 'Button', StateDot: 'StateDot' })
+    const seam = makeClientInstance(react, { Button: 'Button', StateDot: 'StateDot', Checkbox: 'Checkbox' })
     const clears = []
     const pending = { kind: 'approval', toolName: 'ssh_shell', answerable: true, callId: 'call-sync-clear', answer: () => { throw new Error('sync boom') } }
     const props = { matched: pending, t: (key) => seam.en[key] ?? key, markApprovalScope: async () => {}, clearApprovalScope: async (callId) => { clears.push(callId) } }
     react.begin(() => seam.SshApprovalCard(props))
     let tree = react.mount()
-    flattenTree(tree).filter((node) => node.type === 'Button')[2].props.onClick()
+    flattenTree(tree).find((node) => node.type === 'Checkbox').props.onChange(true)
+    tree = react.mount()
+    flattenTree(tree).filter((node) => node.type === 'Button')[1].props.onClick()
     await new Promise((resolve) => setTimeout(resolve, 0))
     tree = react.mount()
     assert.deepEqual(clears, ['call-sync-clear'], 'a synchronous throw clears the session mark as well')
@@ -11240,15 +11676,15 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     let marks = 0
     const pending = { kind: 'approval', toolName: 'ssh_shell', answerable: true, callId: 'call-d', answer: (outcome) => { answered.push(outcome); return new Promise(() => {}) } }
     const buttons = flattenTree(SshApprovalCard({ matched: pending, markApprovalScope: async () => { marks += 1 }, t: (key) => en[key] ?? key })).filter((node) => node.type === 'Button')
-    buttons[2].props.onClick()
-    buttons[2].props.onClick()
+    buttons[1].props.onClick()
+    buttons[1].props.onClick()
     await Promise.resolve()
     assert.equal(marks, 1, 'the second click never sends a mark')
     assert.deepEqual(answered, ['allowed-once'], 'the platform waiting ref swallows the second click')
   })
   test('the card disables both buttons while the answer is submitting', () => {
     const react = makeStatefulReact()
-    const seam = makeClientInstance(react, { Button: 'Button', StateDot: 'StateDot' })
+    const seam = makeClientInstance(react, { Button: 'Button', StateDot: 'StateDot', Checkbox: 'Checkbox' })
     let settleAnswer
     const pending = { kind: 'approval', toolName: 'ssh_shell', answerable: true, answer: () => new Promise((resolve) => { settleAnswer = resolve }) }
     const props = { matched: pending, t: (key) => seam.en[key] ?? key }
@@ -11257,14 +11693,15 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     flattenTree(tree).find((node) => node.type === 'Button').props.onClick()
     tree = react.mount()
     const buttons = flattenTree(tree).filter((node) => node.type === 'Button')
-    assert.equal(buttons.length, 3)
+    assert.equal(buttons.length, 2)
     assert.ok(buttons.every((node) => node.props.disabled === true), 'submitting disables every action')
+    assert.equal(flattenTree(tree).find((node) => node.type === 'Checkbox').props.disabled, true, 'submitting also locks the remember choice')
     settleAnswer('allowed-once')
   })
 
   test('a REJECTED answer re-enables the card instead of reporting it settled', async () => {
     const react = makeStatefulReact()
-    const seam = makeClientInstance(react, { Button: 'Button', StateDot: 'StateDot' })
+    const seam = makeClientInstance(react, { Button: 'Button', StateDot: 'StateDot', Checkbox: 'Checkbox' })
     const answered = []
     const pending = { kind: 'approval', toolName: 'ssh_shell', answerable: true, callId: 'call-r', answer: (outcome) => { answered.push(outcome); return Promise.reject(new Error('transport died')) } }
     const props = { matched: pending, t: (key) => seam.en[key] ?? key }
@@ -11283,7 +11720,7 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
 
   await testAsync('a SYNCHRONOUS throw from answer re-enables the card and shows the failure', async () => {
     const react = makeStatefulReact()
-    const seam = makeClientInstance(react, { Button: 'Button', StateDot: 'StateDot' })
+    const seam = makeClientInstance(react, { Button: 'Button', StateDot: 'StateDot', Checkbox: 'Checkbox' })
     const answered = []
     const pending = { kind: 'approval', toolName: 'ssh_shell', answerable: true, callId: 'call-s', answer: (outcome) => { answered.push(outcome); throw new Error('sync boom') } }
     const props = { matched: pending, t: (key) => seam.en[key] ?? key }
@@ -11301,14 +11738,14 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
   })
   test('a RESOLVED answer settles the card and ignores later clicks', async () => {
     const react = makeStatefulReact()
-    const seam = makeClientInstance(react, { Button: 'Button', StateDot: 'StateDot' })
+    const seam = makeClientInstance(react, { Button: 'Button', StateDot: 'StateDot', Checkbox: 'Checkbox' })
     const answered = []
     const pending = { kind: 'approval', toolName: 'ssh_scp', answerable: true, callId: 'call-r', answer: (outcome) => { answered.push(outcome); return Promise.resolve() } }
     const props = { matched: pending, t: (key) => seam.en[key] ?? key, markApprovalScope: async () => {} }
     react.begin(() => seam.SshApprovalCard(props))
     let tree = react.mount()
     const buttons = flattenTree(tree).filter((node) => node.type === 'Button')
-    buttons[2].props.onClick()
+    buttons[1].props.onClick()
     await new Promise((resolve) => setTimeout(resolve, 0))
     tree = react.mount()
     const after = flattenTree(tree).filter((node) => node.type === 'Button')
@@ -11350,7 +11787,7 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     assert.equal(composer.options.select({ pendingInteraction: { kind: 'approval', toolName: 'ui-other' } }), null, 'other approvals fall through')
     const injected = composer.options.inject()
     const nodes = flattenTree(composer.component({ matched: pending, t: (key) => internals.en[key] ?? key, resolver: injected.resolver }))
-    assert.equal(nodes.filter((node) => node.type === 'Button').length, 3, 'the card renders through the registered entry (reject + once + session)')
+    assert.equal(nodes.filter((node) => node.type === 'Button').length, 2, 'the card renders through the registered entry (reject + one allow)')
   })
   test('a deployment without the card primitives gets no row at all, not a broken one', () => {
     const slotRegistrations = []
@@ -11398,7 +11835,7 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
   })
 
   test('every tool this bundle renders a row for has its own title, in both languages', () => {
-    for (const name of [...SHELL_TOOL_NAMES, TERMINAL_TOOL_NAME]) {
+    for (const name of [...SHELL_TOOL_NAMES, TERMINAL_TOOL_NAME, 'ssh_scp']) {
       for (const [language, dict] of [['en', en], ['zh', zh]]) {
         const title = dict[`tool.title.${name}`]
         assert.equal(typeof title, 'string', `${language} has no tool.title.${name}`)
@@ -11409,8 +11846,27 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
       if (SHELL_TOOL_NAMES.includes(name)) assert.equal(en[`tool.title.${name}`], zh[`tool.title.${name}`])
     }
     assert.equal(cardTitle({ toolName: 'git_bash' }, (key) => en[key] ?? key), 'Git Bash')
-    assert.equal(cardTitle({ toolName: 'ssh_shell' }, (key) => zh[key] ?? key), 'SSH remote shell')
+    assert.equal(cardTitle({ toolName: 'ssh_shell' }, (key) => zh[key] ?? key), 'SSH Shell')
+    assert.equal(cardTitle({ toolName: 'ssh_scp' }, (key) => en[key] ?? key), 'SSH SCP')
     assert.equal(cardTitle({ toolName: 'not_ours' }, (key) => key), 'tool.title.other', 'an unlisted name falls back instead of showing a raw locale key')
+  })
+
+  test('SSH row summaries lead with the host alias', () => {
+    const raw = (args) => JSON.stringify(args)
+    const summaryOf = (tree) => tree.children.find((child) => child && child.type === 'DisclosureRow').props.collapsedContent[1].children[0].children[0]
+    const t = (key) => en[key] ?? key
+    const block = (argsRaw) => ({ kind: 'result', call: { argsRaw }, content: [{ type: 'text', text: 'ok' }], isError: false })
+    const shellArgs = raw({ alias: 'prod', description: 'List logs', command: 'ls /var/log' })
+    const shell = ToolCard({ toolName: 'ssh_shell', callId: 'c', phase: 'result', cwd: 'C:/local', t, block: block(shellArgs) })
+    assert.equal(summaryOf(shell), 'prod · List logs', 'the alias leads the existing shell summary')
+    const commandOnly = raw({ alias: 'prod', command: 'uname -a' })
+    assert.equal(summaryOf(ToolCard({ toolName: 'ssh_shell', callId: 'c', phase: 'result', cwd: 'C:/local', t, block: block(commandOnly) })), 'prod · uname -a')
+    assert.equal(summaryOf(ToolCard({ toolName: 'ssh_shell', callId: 'c', phase: 'result', t, block: block(raw({ command: 'uname -a' })) })), 'uname -a', 'no alias argument means no made-up alias')
+    const scpArgs = raw({ action: 'upload', alias: 'prod', localPath: 'notes.txt', remotePath: '/srv/notes.txt' })
+    const scp = ToolCard({ toolName: 'ssh_scp', callId: 'c', phase: 'result', cwd: 'C:/local', t, block: block(scpArgs) })
+    assert.equal(summaryOf(scp), 'prod · upload', 'ssh_scp keeps the action summary and puts the alias first')
+    assert.equal(scp.props['data-tool'], 'ssh_scp')
+    assert.equal(scp.props['data-sample'], undefined, 'ssh_scp is not presented as a bash card')
   })
 
   test('the shell result markers are parsed the way the platform parses its own', () => {
@@ -11480,6 +11936,14 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     // The platform passes the host home so TerminalBlock labels the home directory `~`.
     const homeArgs = JSON.stringify({ command: 'ls', workdir: '/home/u' })
     assert.equal(shellCard({ toolName: 'git_bash', home: '/home/u', block: settled('out') }, homeArgs, 'out').home, '/home/u')
+    const sshCwdArgs = JSON.stringify({ alias: 'prod', command: 'pwd' })
+    const sshCwdBlock = settled('out', { call: { argsRaw: sshCwdArgs }, meta: { cwd: '' } })
+    const sshNoWorkdir = shellCard({ toolName: 'ssh_shell', cwd: 'C:/local', home: 'C:/Users/me', block: sshCwdBlock }, sshCwdArgs, 'out')
+    assert.equal(sshNoWorkdir.cwd, undefined, 'no remote workdir means no directory label, never the local session cwd')
+    assert.equal(sshNoWorkdir.home, undefined, 'the local home must not abbreviate a remote path')
+    const sshWorkdirArgs = JSON.stringify({ alias: 'prod', command: 'pwd', workdir: '/srv/app' })
+    const sshWorkdirBlock = settled('out', { call: { argsRaw: sshWorkdirArgs }, meta: { cwd: '/srv/app' } })
+    assert.equal(shellCard({ toolName: 'ssh_shell', cwd: 'C:/local', block: sshWorkdirBlock }, sshWorkdirArgs, 'out').cwd, '/srv/app')
     assert.equal(shellCard({ toolName: TERMINAL_TOOL_NAME, block: settled('out') }, argsRaw, 'out'), null, 'the terminal tool names an action, not a command line')
   })
 
@@ -11718,7 +12182,7 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
       slots: { inject: (_name, register) => register(), register: (options, component) => { slotRegistrations.push({ options, component }); return () => {} } },
       effect: (callback) => callback(),
     })
-    assert.equal(slotRegistrations.filter((entry) => entry.options.name === 'tool.call.toolview').length, SHELL_TOOL_NAMES.length + 1, 'the rows are still registered')
+    assert.equal(slotRegistrations.filter((entry) => entry.options.name === 'tool.call.toolview').length, SHELL_TOOL_NAMES.length + 2, 'the rows are still registered')
     const argsRaw = JSON.stringify({ command: 'ls' })
     const block = { kind: 'result', call: { argsRaw }, content: [{ type: 'text', text: 'out' }], isError: false }
     assert.equal(partialInternals.shellCard({ toolName: 'git_bash', block }, argsRaw, 'out'), null, 'without the primitive the body falls back to the ioCard')
@@ -11740,7 +12204,7 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     // Registered independently of any row namespace, and therefore still here.
     const names = slotRegistrations.map((entry) => entry.options.name)
     assert.ok(names.includes('plugins.bundle.config'), 'the switch card is not gated on a row namespace')
-    assert.equal(names.filter((name) => name === 'tool.call.toolview').length, SHELL_TOOL_NAMES.length + 1)
+    assert.equal(names.filter((name) => name === 'tool.call.toolview').length, SHELL_TOOL_NAMES.length + 2)
   })
 
   test('one unserviceable row cannot take the rest of the page with it', () => {
@@ -11766,7 +12230,7 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     assert.ok(warnings.some((message) => message.includes(broken) && message.includes('failed')), JSON.stringify(warnings))
     const names = slotRegistrations.map((entry) => entry.options.name)
     assert.ok(names.includes('plugins.bundle.config'), 'the contributions after the loop still registered')
-    assert.equal(names.filter((name) => name === 'tool.call.toolview').length, SHELL_TOOL_NAMES.length + 1)
+    assert.equal(names.filter((name) => name === 'tool.call.toolview').length, SHELL_TOOL_NAMES.length + 2)
   })
   test('the detail note speaks only for this bundle and its core row', () => {
     const slotRegistrations = []
@@ -11966,21 +12430,21 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     // Inspect: hidden until the row is hovered on a pointer device; always visible on
     // touch and keyboard; reduced motion disables the fade.
     assert.match(css, /\.dshwmb-tool-inspect\{[^}]*transition:opacity 100ms ease/)
-    assert.match(css, /\.dshwmb-tool-inspect:focus-visible\{opacity:1\}/)
+    assert.match(css, /\.dshwmb-tool-inspect:focus-visible\{opacity:1;outline:none;box-shadow:0 0 0 var\(--dsw-focus-ring-width,2px\) var\(--dsw-focus-ring-color,var\(--dsw-alias-state-business-primary\)\)\}/, 'the hidden-until-hover control gets the platform focus ring too')
     assert.match(css, /@media \(hover:hover\)\{\[data-inspect-scope\]:hover \.dshwmb-tool-inspect\{opacity:1\}/)
     assert.match(css, /\.dshwmb-tool-inspect:hover\{background:var\(--dsw-alias-interactive-bg-hover-solid\);color:var\(--dsw-alias-label-primary\)\}/)
     assert.match(css, /@media \(hover:none\)\{\.dshwmb-tool-inspect\{opacity:1\}\}/)
     assert.match(css, /@media \(prefers-reduced-motion:reduce\)\{[^}]*transition:none/)
-    // Terminal header: focus rings, the hover alias, the 24px stop target, and the
-    // row geometry from the panel language.
-    assert.match(css, /\.dshwmb-term-trigger:focus-visible\{outline:var\(--dsw-focus-ring-width\) solid var\(--dsw-focus-ring-color,var\(--dsw-alias-state-business-primary\)\);outline-offset:-2px\}/)
-    const row = /\.dshwmb-term-row\{([^}]*)\}/.exec(css)
-    assert.ok(row, 'the row rule exists')
-    assert.ok(row[1].includes('padding:4px 6px'), 'row padding is the panel language')
-    assert.ok(row[1].includes('border-radius:var(--dsw-radius-sm)'))
-    assert.match(css, /\.dshwmb-term-row:hover\{background:var\(--dsw-alias-interactive-bg-hover\)\}/)
-    assert.match(css, /\.dshwmb-term-row:focus-visible\{background:var\(--dsw-alias-interactive-bg-hover\);outline:var\(--dsw-focus-ring-width\)/)
-    assert.match(css, /\.dshwmb-term-stop\{[^}]*min-width:24px;height:24px/)
+    // Terminal sessions are an official Session panel activity: our stylesheet only
+    // wraps the platform TerminalBlock and reports its error (never re-draws rows,
+    // focus rings or stop controls the panel already owns).
+    assert.match(css, /\.dshwmb-term-panel\{margin:0 6px 6px;--dsl-terminal-command-whitespace:pre-wrap;--dsl-terminal-line-whitespace:pre-wrap;--dsl-terminal-output-max-height:288px\}/, 'the expanded body uses the official jobs panel inset, not an extra 20px left padding')
+    assert.match(css, /\.dshwmb-term-panel \.dshwmb-term-panel-block\{--dsl-terminal-gutter:12px;--dsl-terminal-font:var\(--dsw-font-markdown-code-block-small\);--dsl-terminal-line-height:18px;margin:0;border:\.5px solid var\(--dsw-alias-border-l1\)\}/, 'the TerminalBlock takes the official jobs-panel gutter, type and hairline border')
+    assert.equal(css.includes('padding:4px 0 8px 20px'), false, 'the misaligned extra left offset is gone')
+    assert.match(css, /\.dshwmb-term-panel-error\{[^}]*color:var\(--dsw-alias-state-error-primary\)/)
+    assert.equal(css.includes('dshwmb-term-row'), false, 'the self-drawn session rows are gone')
+    assert.equal(css.includes('dshwmb-term-trigger'), false, 'the self-drawn header trigger is gone')
+    assert.equal(css.includes('dshwmb-term-stop'), false, 'the panel owns the two-press stop control')
     // The custom background body and the job chip are gone, not merely unused.
     assert.ok(!css.includes('dshwmb-tool-bg'), 'no custom background body styles')
     assert.ok(!css.includes('dshwmb-tool-job'), 'no job chip styles')
@@ -12008,15 +12472,27 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     assert.ok(group, 'the group heading rule exists')
     for (const declaration of ['margin:16px 0 0', 'font-size:13px', 'font-weight:600', 'line-height:1.5', 'color:var(--dsw-alias-label-primary)'])
       assert.ok(group[1].includes(declaration), 'the group heading needs ' + declaration)
-    // A host card sits on the second layer, and its controls are platform inputs.
-    assert.match(css, /\.dshwmb-host\{[^}]*background:var\(--dsw-alias-bg-layer-2\)/)
+    // A host card uses the official settings-card material; the opened editor is the
+    // same filled editing surface the model-provider rows use.
+    assert.match(css, /\.dshwmb-host-card\{[^}]*border:\.5px solid var\(--dsw-alias-settings-card-stroke\)[^}]*border-radius:var\(--dsw-radius-xl\)[^}]*background:var\(--dsw-alias-settings-card-fill\)/)
+    assert.match(css, /\.dshwmb-host-card-editing\{padding:14px 16px;border-color:transparent;background:var\(--dsw-alias-bg-module-platform\)\}/, 'the editing card uses the module fill, like an open model-provider row')
+    const addRuleAt = css.indexOf('.dshwmb-host-actions .dshwmb-host-add{')
+    assert.ok(addRuleAt >= 0, 'the full-width Add button rule exists')
+    const addRule = css.slice(addRuleAt, css.indexOf('}', addRuleAt))
+    for (const declaration of ['width:100%', 'height:44px', 'border:1px dashed var(--dsw-alias-border-l3)', 'border-radius:var(--dsw-radius-xl)', 'gap:6px'])
+      assert.ok(addRule.includes(declaration), 'Add host needs ' + declaration)
+    assert.ok(css.includes('.dshwmb-host-fold-toggle{display:inline-flex;align-items:center;gap:2px;margin-left:-4px;padding:2px 4px;border:none;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:20px;font-weight:500;cursor:pointer}'), 'the advanced disclosure is the quiet fold toggle')
+    assert.ok(css.includes('.dshwmb-host-fold-body[hidden]{display:none}'), 'the closed advanced fold hides its controls')
+    assert.ok(css.includes('.dshwmb-host-fold-toggle:focus-visible{outline:none;box-shadow:0 0 0 var(--dsw-focus-ring-width,2px) var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary))}'), 'the advanced disclosure has a focus ring')
+    assert.ok(css.includes('.dshwmb-host-editor-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px 12px;padding-top:12px;border-top:.5px solid var(--dsw-alias-border-l2)}'), 'the cancel footer is separated by a hairline and right aligned')
     const inputs = /\.dshwmb-host-field input,\.dshwmb-host-field select,\.dshwmb-host-field textarea\{([^}]*)\}/.exec(css)
     assert.ok(inputs, 'the host control rule exists')
-    for (const declaration of ['min-height:34px', 'padding:0 12px', 'border:.5px solid var(--dsw-alias-border-l4)', 'background:var(--dsw-alias-bg-layer-3)', 'border-radius:var(--dsw-radius-md)', 'font-size:13px', 'line-height:18px'])
+    for (const declaration of ['min-height:32px', 'padding:0 8px', 'border:1px solid var(--dsw-alias-border-l4)', 'background:var(--dsw-alias-bg-layer-3)', 'border-radius:var(--dsw-radius-md)', 'font-size:14px', 'line-height:20px'])
       assert.ok(inputs[1].includes(declaration), 'the host input needs ' + declaration)
     const areas = [...css.matchAll(/\.dshwmb-host-field textarea\{([^}]*)\}/g)].map((match) => match[1])
-    assert.ok(areas.some((rule) => rule.includes('min-height:64px') && rule.includes('padding:8px 12px')), 'a textarea grows from a 64px floor with 8px vertical padding')
-    assert.match(css, /\.dshwmb-host-field input:focus-visible,\.dshwmb-host-field select:focus-visible,\.dshwmb-host-field textarea:focus-visible\{outline:none;border-color:var\(--dsw-alias-state-business-primary\)\}/, 'focus is the platform border, not a 2px brand outline')
+    assert.ok(areas.some((rule) => rule.includes('min-height:56px') && rule.includes('padding:6px 8px')), 'a textarea grows from a 56px floor with 6px vertical padding')
+    assert.match(css, /\.dshwmb-host-field input:focus-visible,\.dshwmb-host-field select:focus-visible,\.dshwmb-host-field textarea:focus-visible\{outline:none;border-color:var\(--dsw-alias-state-business-primary\);box-shadow:0 0 0 var\(--dsw-focus-ring-width,2px\) var\(--dsw-focus-ring-color,var\(--dsw-alias-state-business-primary\)\)\}/, 'focus shows the platform focus ring')
+    assert.match(css, /\.dshwmb-host-flag input:focus-visible\{outline:none;box-shadow:0 0 0 var\(--dsw-focus-ring-width,2px\) var\(--dsw-focus-ring-color,var\(--dsw-alias-state-business-primary\)\)\}/, 'the native checkbox and radio get the same focus ring')
     assert.match(css, /\.dshwmb-host-field input\[aria-invalid='true'\],\.dshwmb-host-field select\[aria-invalid='true'\],\.dshwmb-host-field textarea\[aria-invalid='true'\]\{border-color:var\(--dsw-alias-state-error-primary\)\}/, 'an invalid control recolours its border')
     const label = /\.dshwmb-host-field label,\.dshwmb-host-flag label\{([^}]*)\}/.exec(css)
     assert.ok(label, 'the host label rule exists')
@@ -12025,12 +12501,11 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     assert.ok(hostHint, 'the host hint rule exists')
     assert.equal(hostHint[1].includes('-webkit-line-clamp'), false, 'help text is never clamped')
     assert.ok(hostHint[1].includes('font-size:12px') && hostHint[1].includes('line-height:18px'))
+    assert.match(css, /@media \(max-width:560px\)\{\.dshwmb-host-grid\{grid-template-columns:minmax\(0,1fr\)\}\}/, 'the row card collapses to one column on a narrow page')
+    assert.match(css, /@media \(pointer:coarse\)\{\.dshwmb-host-field input,\.dshwmb-host-field select,\.dshwmb-host-field textarea\{font-size:16px\}\}/, 'coarse pointers get 16px inputs')
     // The tokens below are the ones the platform does not define: each is replaced.
     for (const token of ['--dsw-alias-fill-l1', '--dsw-alias-fill-l2', '--dsw-alias-line-border', '--dsw-alias-bg-fill-secondary', '--dsw-alias-state-warning-primary', '--dsw-font-family-mono'])
       assert.equal(css.includes(token), false, token + ' is not a platform token')
-    assert.match(css, /\.dshwmb-term-rowline-live\{[^}]*background:var\(--dsw-alias-bg-layer-2\)/)
-    assert.match(css, /\.dshwmb-term-kind\{[^}]*background:var\(--dsw-alias-bg-layer-2\)/)
-    assert.match(css, /\.dshwmb-term-section-toggle:hover[^{]*\{background:var\(--dsw-alias-interactive-bg-hover\)/)
     assert.match(css, /\.dshwmb-host-alias\{[^}]*background:var\(--dsw-alias-interactive-bg-hover\)/)
     assert.match(css, /\.dshwmb-host-default\{[^}]*border:1px solid var\(--dsw-alias-border-l4\)/)
     assert.match(css, /\.dshwmb-host-test-warning\{color:var\(--dsw-alias-state-warn-primary\)\}/)

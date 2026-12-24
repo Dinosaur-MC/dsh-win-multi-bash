@@ -74,7 +74,7 @@ dsh plugin --profile web add ssh2
 ## 设计概览
 
 - **只说不曾观测到的事实。** 成功且被包裹的运行报 `denied: false`；失败且匹配后端拒绝方言的报 `denied: true`；失败但匹配不上的不报 `denied`。未包裹运行报 `unconfined: true`。远端 SSH 运行报 `sandbox: { mode, remote: true }`。
-- **平台原生的调用卡片。** 本插件的 shell 工具使用平台的 shell 卡；`ssh_scp` 走通用行。见[会话行](https://github.com/Dinosaur-MC/dsh-win-multi-bash/blob/main/docs/conversation-rows.md)。
+- **平台原生的调用卡片。** 本插件的工具使用平台的行基础件，不是笼统的 Tool call 名称；shell 调用使用平台的终端卡。见[会话行](https://github.com/Dinosaur-MC/dsh-win-multi-bash/blob/main/docs/conversation-rows.md)。
 - **每主机一条连接，每次调用一条通道。** `ssh_shell` 复用池化的 ssh2 客户端，并为每次调用开一条独立 exec 通道——相互隔离、可并行、可取消。`ssh_scp` 的传输共用这条池化连接，每次操作一条 SFTP 会话。
 - **一个方言一条声明。** 方言 = 一个执行器文件 + 一条注册表声明；工具模块、提示词成员、patch 行、配置分区、包 exports 与客户端行都由它派生。声明不自洽会在加载时直接报错。见[架构](https://github.com/Dinosaur-MC/dsh-win-multi-bash/blob/main/docs/architecture.md)。
 - **只有一段共享提示词。** 核心行拥有唯一的 `tool:win-mb-bash` 小节，其文本随实际挂载的工具变化；每个工具描述只保留自己的方言事实。

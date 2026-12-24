@@ -3,5 +3,5 @@
 # deepseek-harness per-section format). Both languages carry equal authority;
 # after editing either side, bring the other along and re-record both hashes:
 #   git hash-object README.md README.zh.md
-README.md: 7f6efc8a0a0a22a67ff7d914082a575cc5bfa4d5
-README.zh.md: 999b8b303a16b069ab3061f6be9fcc4fbcab884f
+README.md: d2b92ee652a6103bfb2116de495daca8c83d8cf0
+README.zh.md: 01d09865e07e63e788fcd7744b2d98f118027c3a

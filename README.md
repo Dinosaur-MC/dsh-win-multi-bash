@@ -74,7 +74,7 @@ A hard dependency would instead make pnpm refuse the whole install with `ERR_PNP
 ## Design at a glance
 
 - **Honest facts, not guesses.** A confined run that passed says `denied: false`; a denial-dialect failure says `denied: true`; one matching nothing carries no `denied`; an unwrapped run says `unconfined: true`; a remote SSH run reports `sandbox: { mode, remote: true }`.
-- **Platform-native calls.** Our shell tools use the platform shell card; `ssh_scp` uses the generic row. See [Conversation rows](https://github.com/Dinosaur-MC/dsh-win-multi-bash/blob/main/docs/conversation-rows.md).
+- **Platform-native calls.** All our tools use the platform's row primitives; shell calls use its terminal card. See [Conversation rows](https://github.com/Dinosaur-MC/dsh-win-multi-bash/blob/main/docs/conversation-rows.md).
 - **One connection per host, one channel per call.** `ssh_shell` reuses a pooled ssh2 client and gives every call its own exec channel — isolated, parallel-safe, cancellable; `ssh_scp` transfers share that pool.
 - **One declaration per dialect.** One executor file plus one registry declaration derives the tool modules, prompt rows, config partition, exports and client rows; an inconsistent declaration throws at load. See [Architecture](https://github.com/Dinosaur-MC/dsh-win-multi-bash/blob/main/docs/architecture.md).
 - **One shared prompt section, live knobs.** The core row owns one `tool:win-mb-bash` section whose text follows the mounted tools; knobs are `.volatile()` where they can be live, and a save is revision-fenced.
