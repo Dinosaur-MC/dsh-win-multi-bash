@@ -207,8 +207,9 @@
     # Sessions run UNCONFINED on purpose: the terminal primitive is a different
     # provider call than `spawn`, and the windows-acl runner cannot start MSYS
     # bash at all on this host, so there is no honest way to wrap one. Every
-    # `open` reports that fact; set `terminal.allowUnconfined: false` to refuse
-    # opening a session instead.
+    # `open` reports that fact; set `terminal.allowUnconfined: false` and every
+    # open first asks the DSH approval service (only allowed-once starts it;
+    # anything else spawns nothing, and the next open asks again).
     - id: win-mb-tool-terminal
       name: 'dsh-win-multi-bash/tool-terminal'
       disabled: !!js process.platform !== 'win32'

@@ -9411,10 +9411,103 @@ console.log('\n[B] boot integration: the terminal row over a REAL PTY (state mus
     let strict
     try {
       strict = await bootFixture(TERMINAL_FIXTURE_ROWS(['defaultShell: git_bash', 'allowUnconfined: false']), 'terminal-unconfined-off.yml')
-      await testAsync('allowUnconfined: false refuses to open a session instead of running one unconfined', async () => {
+      await testAsync('allowUnconfined: false refuses when no approval service exists, without starting a session', async () => {
         const refused = await runTerminal(strict, { action: 'open' })
         assert.equal(refused.isError, true, refused.text)
         assert.match(refused.text, /allowUnconfined/)
+        assert.match(refused.text, /no approval service/)
+        const listed = await runTerminal(strict, { action: 'list' })
+        assert.deepEqual(listed.value.sessions, [], 'a refused open must not have spawned a session')
+      })
+      await testAsync('the unconfined-open approval text names what will run and limits the grant to this open', async () => {
+        const { terminalApprovalText } = await import(libUrl('tool-bash', 'types', 'terminal.js'))
+        const described = terminalApprovalText({ shell: 'git_bash', cwd: 'C:/work/repo', name: 'build' })
+        assert.match(described.reason, /Git Bash/)
+        assert.match(described.reason, /this open only/)
+        for (const piece of ['Shell: Git Bash', 'directory: “C:/work/repo”', 'session name: “build”', 'outside the DSH file sandbox']) {
+          assert.ok(described.displayReason.en.includes(piece), 'en must name: ' + piece)
+        }
+        assert.ok(described.displayReason.zh.includes('本次批准只适用于这一次 open'))
+        assert.ok(described.displayReason.zh.includes('C:/work/repo'))
+        const unnamed = terminalApprovalText({ shell: 'git_bash', cwd: 'C:/work/repo' })
+        assert.ok(!unnamed.displayReason.en.includes('session name'), 'an unnamed session adds no empty label')
+        const unsafe = terminalApprovalText({ shell: 'git_bash', cwd: 'C:/work/a"b\nc', name: 'x\ny' })
+        assert.ok(!unsafe.displayReason.en.includes('\n'), 'a newline cannot break out of the prompt sentence')
+        assert.ok(!unsafe.displayReason.en.includes('a"b'), 'a double quote is flattened')
+        assert.ok(unsafe.displayReason.en.includes("a'b c"), 'the path keeps its readable characters')
+      })
+      await testAsync('only an allowed-once approval opens the terminal path; every other answer fails closed', async () => {
+        const { requestTerminalOpenApproval } = await import(libUrl('tool-bash', 'types', 'terminal.js'))
+        const requests = []
+        let answer = 'allowed-once'
+        const service = { request: async (request) => { requests.push(request); return answer } }
+        const ctx = { get: (name) => name === 'approval' ? service : undefined }
+        const agent = { id: 'approval-unit-agent' }
+        const signal = new AbortController().signal
+        const exec = { agent, callId: ToolCallId('approval-unit'), signal }
+        const details = { shell: 'git_bash', cwd: 'C:/work/repo', name: 'build' }
+        await requestTerminalOpenApproval(ctx, exec, details)
+        assert.equal(requests.length, 1)
+        assert.equal(requests[0].agent, agent)
+        assert.equal(requests[0].callId, exec.callId)
+        assert.equal(requests[0].toolName, 'terminal')
+        assert.equal(requests[0].signal, signal)
+        assert.match(requests[0].displayReason.en, /unconfined PTY session/)
+        for (const [outcome, pattern] of [
+          ['rejected', /user rejected/],
+          ['cancelled', /was cancelled/],
+          ['unavailable', /no approval channel/],
+          ['allowed-always', /unexpected outcome/],
+        ]) {
+          answer = outcome
+          await assert.rejects(() => requestTerminalOpenApproval(ctx, exec, details), pattern)
+        }
+        await assert.rejects(() => requestTerminalOpenApproval({ get: () => undefined }, exec, details), /no approval service/)
+        await assert.rejects(() => requestTerminalOpenApproval(ctx, { callId: exec.callId, signal }, details), /no agent for the approval service/)
+        const throwing = { get: () => ({ request: async () => { throw new Error('socket closed') } }) }
+        await assert.rejects(() => requestTerminalOpenApproval(throwing, exec, details), /failed: socket closed No session was started/)
+        const aborter = new AbortController()
+        const aborting = { get: () => ({ request: async () => { aborter.abort(); return 'allowed-once' } }) }
+        await assert.rejects(() => requestTerminalOpenApproval(aborting, { agent, signal: aborter.signal }, details), (error) => error.name === 'AbortError')
+      })
+      await testAsync('allowUnconfined: false asks once per open and only allowed-once really opens a session', async () => {
+        const requests = []
+        let answer = 'rejected'
+        const withdraw = strict.provide('approval', { request: async (request) => { requests.push(request); return answer } })
+        const definition = strict.tools.get('terminal')
+        const session = { id: 'approval-session', header: { cwd: process.cwd() }, inheritedEventCount: 0, seq: 0, snapshotEvents: () => [], append() {} }
+        const agent = { id: 'approval-agent', session, ctx: { fiber: { assertActive() {} } } }
+        const signal = new AbortController().signal
+        const call = (args, callId) => definition.execute(args, { agent, callId, signal })
+        const opened = []
+        try {
+          await assert.rejects(() => call({ action: 'open', name: 'approval' }, ToolCallId('approval-1')), /user rejected/)
+          assert.equal(requests.length, 1)
+          assert.equal(requests[0].agent, agent)
+          assert.equal(requests[0].callId, 'approval-1')
+          assert.equal(requests[0].toolName, 'terminal')
+          assert.match(requests[0].displayReason.en, /Git Bash/)
+          assert.match(requests[0].displayReason.zh, /本次批准只适用于这一次 open/)
+          assert.deepEqual((await call({ action: 'list' }, ToolCallId('approval-list-1'))).sessions, [], 'a rejected approval must not spawn')
+          await assert.rejects(() => call({ action: 'open', rows: 0 }, ToolCallId('approval-invalid')))
+          assert.equal(requests.length, 1, 'argument validation must fail before asking for approval')
+          answer = 'allowed-once'
+          const first = await call({ action: 'open', name: 'approval' }, ToolCallId('approval-2'))
+          assert.equal(first.kind, 'open')
+          assert.equal(first.unconfined, true)
+          opened.push(first.sessionId)
+          assert.equal(requests.length, 2)
+          const second = await call({ action: 'open' }, ToolCallId('approval-3'))
+          assert.equal(second.kind, 'open')
+          opened.push(second.sessionId)
+          assert.equal(requests.length, 3, 'a second open asks again; an earlier allowed-once grant is not remembered')
+          for (const sessionId of opened) await call({ action: 'close', sessionId }, ToolCallId('approval-close-' + sessionId))
+        } finally {
+          for (const sessionId of opened) {
+            try { await call({ action: 'close', sessionId }, ToolCallId('approval-close-finally-' + sessionId)) } catch {}
+          }
+          withdraw()
+        }
       })
       await testAsync('notify is open-only, and is refused by name anywhere else', async () => {
         const refused = await runTerminal(strict, { action: 'read', sessionId: 'no-such-session', notify: false })
@@ -9423,6 +9516,8 @@ console.log('\n[B] boot integration: the terminal row over a REAL PTY (state mus
       })
     } finally {
       if (strict) await strict.fiber.dispose()
+      const settled = await waitForPtyTeardown(10000)
+      assert.ok(settled, 'a terminal PTY worker outlived the strict fixture; live handles: ' + process.getActiveResourcesInfo().join(','))
     }
   }
 }
