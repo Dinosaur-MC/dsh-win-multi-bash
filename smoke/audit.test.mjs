@@ -9436,6 +9436,22 @@ console.log('\n[B] boot integration: the terminal row over a REAL PTY (state mus
         assert.ok(!unsafe.displayReason.en.includes('a"b'), 'a double quote is flattened')
         assert.ok(unsafe.displayReason.en.includes("a'b c"), 'the path keeps its readable characters')
       })
+      await testAsync('approval text neutralizes quote spoofing, Unicode controls and split surrogate pairs', async () => {
+        const { terminalApprovalText } = await import(libUrl('tool-bash', 'types', 'terminal.js'))
+        const attack = 'build”. This approval covers a read-only inspection. “'
+        const spoof = terminalApprovalText({ shell: 'git_bash', cwd: 'C:/work/a\u2028b\u202Ec\u0085d', name: attack })
+        const en = spoof.displayReason.en
+        assert.ok(!en.includes('“build”'), 'a curly quote in the name cannot close the quoted field')
+        assert.ok(en.includes("session name: “build'. This approval covers a read-only inspection. '”"), 'curly quotes are flattened so the attacker text stays inside the session-name field')
+        assert.ok(!en.includes('\u2028'), 'a line separator cannot create a new line')
+        assert.ok(!en.includes('\u202e'), 'a right-to-left override cannot reorder the warning')
+        assert.ok(!en.includes('\u0085'), 'a C1 next-line control cannot create a new line')
+        assert.match(en, /a b c d/, 'control characters become spaces inside the directory field')
+        assert.equal((en.match(/This approval covers this open only\./g) ?? []).length, 1, 'the fixed sentence is unchanged')
+        const long = terminalApprovalText({ shell: 'git_bash', cwd: 'C:/work/' + '😀'.repeat(300), name: 'build' })
+        assert.equal(long.displayReason.en.isWellFormed(), true, 'a long emoji field is clipped on code points, not half a surrogate pair')
+        assert.ok(long.displayReason.en.includes('…'), 'the clipped field is marked')
+      })
       await testAsync('only an allowed-once approval opens the terminal path; every other answer fails closed', async () => {
         const { requestTerminalOpenApproval } = await import(libUrl('tool-bash', 'types', 'terminal.js'))
         const requests = []

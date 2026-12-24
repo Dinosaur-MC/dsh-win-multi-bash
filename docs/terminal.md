@@ -47,7 +47,7 @@ A PTY session runs **unconfined**, and says so:
 
 - a file sandbox wraps the argv of a spawned command; a terminal session is allocated by a different provider call, and on this host the windows-acl runner cannot start MSYS bash at all (`0xC0000142`);
 - every `open` carries `unconfined: true`;
-- `terminal.allowUnconfined: false` makes every `open` ask the DSH approval service before anything is spawned (the standard approval prompt names the shell, directory and optional session name). Only `allowed-once` starts that session; rejection, cancellation, an unavailable channel, a missing approval service or an approval failure starts nothing. Every later open asks again — the grant belongs to that one open only. `allowUnconfined: true` (the default) is the explicit no-prompt choice;
+- `terminal.allowUnconfined: false` makes every `open` ask the DSH approval service before anything is spawned (the standard approval prompt names the shell, directory and optional session name). Those model-controlled facts are quoted, single-line text: Unicode control/format characters become spaces, quote lookalikes become apostrophes, and long values are clipped by Unicode code point so the prompt sentences cannot be broken or reordered. Only `allowed-once` starts that session; rejection, cancellation, an unavailable channel, a missing approval service or an approval failure starts nothing. Every later open asks again — the grant belongs to that one open only. `allowUnconfined: true` (the default) is the explicit no-prompt choice;
 - a session has no remote branch: every backend is local, so `unconfined: true` is the only fact beside `sandboxMode`.
 
 ## Finished sessions
