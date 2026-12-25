@@ -11714,6 +11714,21 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     assert.deepEqual(marked, ['session'])
   })
 
+  test('a replacement pending approval gets a fresh keyed SSH approval flow', () => {
+    const { KeyedSshApprovalCard, SshApprovalCard } = internals
+    const request = (key, callId) => ({ kind: 'approval', toolName: 'ssh_shell', answerable: true, answer: async () => {}, displayReason: { en: 'allow?' }, ...(key === undefined ? {} : { key }), ...(callId === undefined ? {} : { callId }) })
+    const first = KeyedSshApprovalCard({ matched: request('approval-a', 'call-a') })
+    const second = KeyedSshApprovalCard({ matched: request('approval-b', 'call-b') })
+    assert.equal(first.type, SshApprovalCard, 'the wrapper renders the existing approval flow')
+    assert.equal(first.props.key, 'approval-a')
+    assert.equal(second.props.key, 'approval-b')
+    assert.notEqual(first.props.key, second.props.key, 'a replacement pending request remounts the flow instead of inheriting submitting/settled state')
+    const settled = KeyedSshApprovalCard({ matched: { ...request('approval-a', 'call-a'), answerable: false } })
+    assert.equal(settled.props.key, first.props.key, 'settling the SAME request keeps its mounted settled notice')
+    assert.equal(KeyedSshApprovalCard({ matched: request(undefined, 'call-a') }).props.key, 'call:call-a', 'without a platform key the call id still identifies the request')
+    assert.notEqual(KeyedSshApprovalCard({ matched: request(undefined, 'call-a') }).props.key, KeyedSshApprovalCard({ matched: request(undefined, 'call-b') }).props.key)
+  })
+
   test('without a usable callId the single allow action is disabled and explains why', () => {
     const { SshApprovalCard, en } = internals
     const pending = { kind: 'approval', toolName: 'ssh_shell', answerable: true, answer: async () => {}, displayReason: { en: 'allow?' } }
@@ -11928,7 +11943,10 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     assert.equal(composer.options.select({ pendingInteraction: pending }), pending)
     assert.equal(composer.options.select({ pendingInteraction: { kind: 'approval', toolName: 'ui-other' } }), null, 'other approvals fall through')
     const injected = composer.options.inject()
-    const nodes = flattenTree(composer.component({ matched: pending, t: (key) => internals.en[key] ?? key, resolver: injected.resolver }))
+    assert.equal(composer.component, internals.KeyedSshApprovalCard, 'the composer registers the request-keyed wrapper')
+    const flow = composer.component({ matched: pending, t: (key) => internals.en[key] ?? key, resolver: injected.resolver })
+    assert.equal(flow.type, internals.SshApprovalCard, 'the wrapper renders the existing approval flow')
+    const nodes = flattenTree(flow.type(flow.props))
     assert.equal(nodes.filter((node) => node.type === 'Button').length, 2, 'the card renders through the registered entry (reject + one allow)')
   })
   test('a deployment without the card primitives gets no row at all, not a broken one', () => {

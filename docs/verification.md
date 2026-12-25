@@ -14,6 +14,10 @@ That tree is the exact `0.3.0-rc.1` runtime the gate runs against, so a result d
 
 Requires Node `^24.22.3 || >=26.13.1` — the range this package declares, matching dsh 0.3.0-rc.1's own `engines.node`. The plugin executes inside the dsh host process, so its floor cannot be lower than the host's; the local Node here is 24.22.3, the bottom of the range. The pinned development runtime is dsh 0.3.0-rc.1, so npm ci on this checkout needs Node 24.22.3 or newer.
 
+### Release verification (2026-12-26)
+
+On the pinned dsh 0.3.0-rc.1 runtime, the driver passes on both the default and pinned fixtures (`git_bash`, `wsl_bash` and `pwsh` all okay) and the full audit reports **731 passed, 0 failed, 2 skipped**. The same code and tests were copied byte-for-byte to a separate checkout whose `@deepseek-ai/*` packages resolve to dsh **0.4.0-alpha.1**: its driver also passes both fixtures and its audit reports the same **731 passed, 0 failed, 2 skipped**. This is the evidence for the 0.4 line in `engines.dsh`; CI remains pinned to 0.3.0-rc.1.
+
 ## `pnpm test` — the driver (a verdict)
 
 ```bash

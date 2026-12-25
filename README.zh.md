@@ -68,13 +68,13 @@ dsh plugin --profile web add ssh2
 - **`ssh_shell`**：启用 `win-mb-tool-ssh`，在 `sshShell.hosts` 添加主机（`alias`、`host`、`user`、`keyPath`；可选 `port` / `startupCommand` / `default`）。调用指定别名，只有一台 `default` 时可省略；仅密钥认证、严格主机密钥，主机默认 `approval: session`（每会话一次，`trusted` 永不提问），在配置页主机表中编辑——详见[配置](https://github.com/Dinosaur-MC/dsh-win-multi-bash/blob/main/docs/configuration.md)。
 - **`ssh_scp`**：同一行做传输——`action`（`upload`/`download`）、`localPath`（除非 `danger-full-access` 否则须在工作区内，词法校验）、`remotePath`（POSIX `/...`、Windows 盘符 `C:\...`/`C:/...` 归一为 `/C:/...`，或 UNC）、`recursive`、`timeoutMs`（默认 5 分钟）。仅前台；结果是带 `sandbox` 事实的值，失败带 phase 与别名。
 - **`ssh_hosts`**：只读主机清单——`query`、`approval`（`session`/`trusted`）、`defaultOnly`；返回 `hasStartupCommand`/`hasShellTemplate` 等净化事实，绝不返回凭据。不连接、不审批；空注册表是成功的空列表。
-- **`terminal`**：`open` 开会话，`send`（`submit: true`）发命令，`read` 读回复，`close` 结束。工作目录、导出的变量与别名会跨调用保留。会话是进程内的、有上限、空闲会被回收，且**不是**后台任务；Session 头部面板会列出并停止它们。
+- **`terminal`**：`open` 开会话，`send`（`submit: true`）发命令，`read` 读回复，`close` 结束。工作目录、导出的变量与别名会跨调用保留。会话是进程内的、有上限、空闲会被回收，且**不是**后台任务。
 - 每行在插件页都有**配置**入口；除非旋钮决定工具 schema，改动即时生效。
 
 ## 设计概览
 
 - **只说不曾观测到的事实。** 成功且被包裹的运行报 `denied: false`；失败且匹配后端拒绝方言的报 `denied: true`；失败但匹配不上的不报 `denied`。未包裹运行报 `unconfined: true`。远端 SSH 运行报 `sandbox: { mode, remote: true }`。
-- **平台原生的调用卡片。** 本插件的工具使用平台的行基础件，不是笼统的 Tool call 名称；shell 调用使用平台的终端卡。见[会话行](https://github.com/Dinosaur-MC/dsh-win-multi-bash/blob/main/docs/conversation-rows.md)。
+- **平台原生的调用卡片。** 本插件的工具行用平台的行基础件；shell 调用使用平台的终端卡。见[会话行](https://github.com/Dinosaur-MC/dsh-win-multi-bash/blob/main/docs/conversation-rows.md)。
 - **每主机一条连接，每次调用一条通道。** `ssh_shell` 复用池化的 ssh2 客户端，并为每次调用开一条独立 exec 通道——相互隔离、可并行、可取消。`ssh_scp` 的传输共用这条池化连接，每次操作一条 SFTP 会话。
 - **一个方言一条声明。** 方言 = 一个执行器文件 + 一条注册表声明；工具模块、提示词成员、patch 行、配置分区、包 exports 与客户端行都由它派生。声明不自洽会在加载时直接报错。见[架构](https://github.com/Dinosaur-MC/dsh-win-multi-bash/blob/main/docs/architecture.md)。
 - **只有一段共享提示词。** 核心行拥有唯一的 `tool:win-mb-bash` 小节，其文本随实际挂载的工具变化；每个工具描述只保留自己的方言事实。

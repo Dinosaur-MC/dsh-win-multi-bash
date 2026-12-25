@@ -1,3 +1,32 @@
+# dsh-win-multi-bash v0.10.0
+
+## New
+
+- **Runs on dsh 0.4.x.** `engines.dsh` and the eight optional DSH peer ranges now accept the 0.4 line as well as 0.3. dsh 0.3.0-rc.1 remains the pinned development and CI runtime; the 0.4 line is covered by a separate local audit run and the driver.
+
+## Improvements
+
+- **Hosts are edited as cards, one at a time.** Each host has its own card, primary fields, and a collapsed Advanced settings section; the current row has no redundant Edit button. Validation is shown on each field, a table with invalid rows disables Save instead of silently dropping edits, Add host is a full-width control, and Remove / Restore default hosts ask for confirmation. Cancel restores only the edits staged by the editor that was opened. The page footer Save is the only Save entry point.
+- **SSH authorization is one Allow plus Remember.** The custom approval card now has Reject and one primary Allow whose label follows **Remember for this session** (off by default): unchecked means Allow once, checked means Allow for this session. Enter applies the current Allow and Escape rejects. A call without a usable call id still disables Allow and explains why.
+- **Terminal sessions use the official Session panel activity.** The terminal page's activity moves from the old Session-header popover into the Session panel. The official panel draws the section, expansion and Stop confirmation; the expanded body uses the platform TerminalBlock. The old popover, multi-open rows, Clear control and self-drawn output block are gone.
+- **Terminal backend settings have one source.** The terminal page no longer repeats executable and distribution fields: set Git Bash's path, WSL's launcher and distribution, or MSYS2's path on that shell's own Configure page. A terminal open reads those shell-row values and rebuilds that backend when they change; a profile carrying the old fields on the terminal row loads, ignores them and warns per ignored group. The new terminal page has only Session and Output and waiting.
+- **`terminal.allowUnconfined: false` now asks for DSH approval instead of refusing outright.** Only an `allowed-once` answer permits the session to start; rejection, cancellation, an unavailable approval channel or an approval failure starts nothing, and every new session asks again. The shell, directory and optional session name quoted in the prompt are stripped of Unicode control/format characters, double quotes are neutralized, and long values are clipped by code point.
+- **SSH rows read like their tools.** `ssh_shell` is titled SSH Shell, `ssh_scp` has its own SSH SCP row with an alias-first summary, and both prefix the host alias to the summary. The SSH SCP row keeps its INPUT/OUTPUT body.
+
+## Bug fixes
+
+- **Invalid host rows no longer allow a misleading Save.** The hosts contribution reports its validation to the page form, so the SettingsForm Save button is blocked and the inline error explains what still needs attention.
+- **An intentionally stopped or closed terminal is no longer painted as a failure.** Terminal item state now comes first from the host's `endedReason`: stopped, idle or cancelled sessions read as canceled, closed or disposed ones as inactive, and a non-zero exit code is only failed for the remaining exited case. This removes the red failure cross caused by Windows' exit code 1 on an intentional close.
+- **A replacement SSH approval gets a fresh card.** The custom approval flow is keyed by the pending request (falling back to its call id), so when one pending approval replaces another in the same composer slot, the new request does not inherit the previous request's submitting, settled or Remember state. Updates to the same request keep the card mounted so its settled notice still works.
+- **Stale wording and leftover host labels were removed.** The npm description now describes the terminal tool as local, and the README, configuration, conversation-row and terminal docs match the shipped card and Session-panel behavior.
+
+## Compatibility
+
+- **Upgrade action — terminal backend settings.** Any local `gitBash.bashPath`, `wslBash.wslPath`, `wslBash.wslDistro` or `msys2Bash.bashPath` on the terminal row is ignored with a warning; move each value to the matching shell row before relying on it. The terminal page no longer edits them.
+- **Upgrade action — unconfined terminal behavior.** `allowUnconfined: false` is no longer a hard prohibition: an allowed one-shot DSH approval can start the session. If you relied on that setting to keep terminals off, disable the terminal row instead. `allowUnconfined: true` remains the default and still opens without a prompt.
+- No tool names, parameters or result shapes change. `engines.node` is unchanged.
+- Verified on dsh 0.3.0-rc.1 and 0.4.0-alpha.1: the audit reports **731 passed, 0 failed, 2 skipped** on both, and the driver passes on both default and pinned fixtures (`git_bash`, `wsl_bash` and `pwsh` all run).
+
 # dsh-win-multi-bash v0.9.0
 
 ## New
