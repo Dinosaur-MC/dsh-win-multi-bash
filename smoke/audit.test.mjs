@@ -7885,6 +7885,59 @@ console.log('\n[A] unit: the interactive terminal row (registry-derived backends
     assert.deepEqual(terminalTool.shellRowPins({ loader: { entries: () => [] } }, git), {}, 'a missing shell row means defaults')
   })
 
+  await testAsync('the lazy backend cache is single-flight per dialect and retries after a failed build', async () => {
+    assert.equal(typeof terminalTool.createTerminalBackendCache, 'function', 'the coordinator is exported for a deterministic race test')
+    const dialect = TERMINAL_BACKENDS[0]
+    let pins = { bashPath: 'C:/first/bash.exe' }
+    let release
+    let builds = 0
+    const disposed = []
+    const gate = new Promise((resolve) => { release = resolve })
+    const cache = terminalTool.createTerminalBackendCache({
+      readPins: () => pins,
+      build: async () => {
+        builds += 1
+        const number = builds
+        if (number === 1) await gate
+        return { toolName: dialect.toolName, executor: { number }, fiber: { dispose: () => { disposed.push(number) } } }
+      },
+      warn: () => {},
+    })
+    const one = cache.get(dialect)
+    const two = cache.get(dialect)
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(builds, 1, 'two concurrent first uses share one backend build')
+    release()
+    const [first, second] = await Promise.all([one, two])
+    assert.equal(first, second, 'both first callers own the same backend')
+    assert.equal(builds, 1)
+    pins = { bashPath: 'C:/second/bash.exe' }
+    const [third, fourth] = await Promise.all([cache.get(dialect), cache.get(dialect)])
+    assert.equal(third, fourth, 'concurrent reads of a changed pin set share one replacement')
+    assert.equal(third.executor.number, 2)
+    assert.equal(builds, 2, 'the pin change rebuilds exactly once')
+    assert.deepEqual(disposed, [1], 'the superseded fiber is disposed once')
+    assert.equal((await cache.get(dialect)).executor.number, 2, 'a matching read reuses the replacement')
+    assert.equal(builds, 2, 'reusing the current backend does not build again')
+    await cache.disposeAll()
+    assert.deepEqual(disposed, [1, 2], 'cache cleanup disposes the last backend exactly once')
+
+    let attempts = 0
+    const flaky = terminalTool.createTerminalBackendCache({
+      readPins: () => ({}),
+      build: async () => {
+        attempts += 1
+        if (attempts === 1) throw new Error('module is temporarily unavailable')
+        return { toolName: dialect.toolName, executor: { retry: true }, fiber: { dispose: () => {} } }
+      },
+      warn: () => {},
+    })
+    await assert.rejects(() => flaky.get(dialect), /module is temporarily unavailable/)
+    assert.equal((await flaky.get(dialect)).executor.retry, true, 'a failed build does not stay cached')
+    assert.equal(attempts, 2)
+    await flaky.disposeAll()
+  })
+
   test('every capable dialect supplies the interactive argv its substrate needs', () => {
     assert.throws(() => ShellExecutorBase.prototype.terminalArgv.call({ constructor: { logName: 'bash-x' } }),
       /does not implement interactive terminal sessions/,
@@ -8453,6 +8506,9 @@ console.log('\n[A] unit: the interactive terminal row (registry-derived backends
     const own = await sessions.open(sessionRequest('agent-c', { maxSessions: 1, maxSessionsTotal: 9 })).catch((error) => error)
     assert.equal(own.code, 'SESSION_LIMIT')
     assert.match(own.message, /this conversation already has 1 live session and the per-conversation limit is 1 \(maxSessions\)/)
+    // The terminal row uses this same read-only guard before it asks for approval.
+    assert.throws(() => sessions.checkCapacity(sessionRequest('agent-c', { maxSessions: 1, maxSessionsTotal: 9 })), (error) => error.code === 'SESSION_LIMIT')
+    assert.doesNotThrow(() => sessions.checkCapacity(sessionRequest('agent-d', { maxSessions: 1, maxSessionsTotal: 9 })))
     await sessions.dispose()
   })
 
@@ -9433,7 +9489,7 @@ console.log('\n[B] boot integration: the terminal row over a REAL PTY (state mus
     }
     let strict
     try {
-      strict = await bootFixture(TERMINAL_FIXTURE_ROWS(['defaultShell: git_bash', 'allowUnconfined: false']), 'terminal-unconfined-off.yml')
+      strict = await bootFixture(TERMINAL_FIXTURE_ROWS(['defaultShell: git_bash', 'allowUnconfined: false', 'maxSessions: 1']), 'terminal-unconfined-off.yml')
       await testAsync('allowUnconfined: false refuses when no approval service exists, without starting a session', async () => {
         const refused = await runTerminal(strict, { action: 'open' })
         assert.equal(refused.isError, true, refused.text)
@@ -9542,6 +9598,8 @@ console.log('\n[B] boot integration: the terminal row over a REAL PTY (state mus
           assert.equal(first.unconfined, true)
           opened.push(first.sessionId)
           assert.equal(requests.length, 2)
+          await call({ action: 'close', sessionId: first.sessionId }, ToolCallId('approval-close-first'))
+          opened.length = 0
           const second = await call({ action: 'open' }, ToolCallId('approval-3'))
           assert.equal(second.kind, 'open')
           opened.push(second.sessionId)
@@ -9551,6 +9609,25 @@ console.log('\n[B] boot integration: the terminal row over a REAL PTY (state mus
           for (const sessionId of opened) {
             try { await call({ action: 'close', sessionId }, ToolCallId('approval-close-finally-' + sessionId)) } catch {}
           }
+          withdraw()
+        }
+      })
+      await testAsync('a full conversation cap is refused before asking for approval again', async () => {
+        const requests = []
+        const withdraw = strict.provide('approval', { request: async (request) => { requests.push(request); return 'allowed-once' } })
+        const definition = strict.tools.get('terminal')
+        const session = { id: 'capacity-session', header: { cwd: process.cwd() }, inheritedEventCount: 0, seq: 0, snapshotEvents: () => [], append() {} }
+        const agent = { id: 'capacity-agent', session, ctx: { fiber: { assertActive() {} } } }
+        const signal = new AbortController().signal
+        const call = (args, callId) => definition.execute(args, { agent, callId, signal })
+        let opened
+        try {
+          opened = await call({ action: 'open', name: 'fills-cap' }, ToolCallId('capacity-open-1'))
+          assert.equal(requests.length, 1)
+          await assert.rejects(() => call({ action: 'open', name: 'over-cap' }, ToolCallId('capacity-open-2')), /maxSessions/)
+          assert.equal(requests.length, 1, 'no approval prompt is raised for an open that capacity already refuses')
+        } finally {
+          if (opened !== undefined) await call({ action: 'close', sessionId: opened.sessionId }, ToolCallId('capacity-close')).catch(() => {})
           withdraw()
         }
       })
@@ -9796,6 +9873,66 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
       off2()
       assert.equal(cleared, 1, 'the last unsubscribe stops the poll')
       assert.equal(extra.length, 0)
+    } finally {
+      globalThis.fetch = originalFetch
+      globalThis.setInterval = originalSetInterval
+      globalThis.clearInterval = originalClearInterval
+    }
+  })
+
+  await testAsync('a successful stop waits for an in-flight list poll and publishes the fresh settled snapshot', async () => {
+    const originalFetch = globalThis.fetch
+    const originalSetInterval = globalThis.setInterval
+    const originalClearInterval = globalThis.clearInterval
+    const live = { sessionId: 's1', status: 'running', shell: 'git_bash', name: 'build', cwd: 'C:/ws', startedAt: 100, lastActiveAt: 110 }
+    const stopped = { ...live, status: 'exited', endedReason: 'stopped', exitCode: null }
+    let listCalls = 0
+    let releaseList
+    const pendingList = new Promise((resolve) => { releaseList = resolve })
+    const reply = (body) => ({ status: 200, ok: true, headers: { get: () => 'application/json' }, json: async () => body })
+    const calls = []
+    globalThis.fetch = async (url, init) => {
+      calls.push({ url, payload: JSON.parse(init.body) })
+      if (url === '/win-mb/sessions.stop') return reply({ ok: true, value: { sessionId: 's1', shell: 'git_bash', closed: true } })
+      if (url !== '/win-mb/sessions.list') throw new Error('unexpected fetch: ' + url)
+      listCalls += 1
+      if (listCalls === 1) return reply({ ok: true, value: { sessions: [live] } })
+      if (listCalls === 2) return reply({ ok: false, error: { message: 'list failed' } })
+      if (listCalls === 3) return pendingList
+      return reply({ ok: true, value: { sessions: [stopped] } })
+    }
+    const intervals = []
+    globalThis.setInterval = (fn) => { intervals.push(fn); return intervals.length }
+    globalThis.clearInterval = () => {}
+    const settle = () => new Promise((resolve) => setImmediate(resolve))
+    try {
+      const t = (key) => en[key] ?? key
+      const feed = internals.createTerminalActivityFeed({ rpc: { call: async () => { throw new Error('unexpected RPC fallback') } } }, t)
+      const off = feed.subscribe('session-1', () => {})
+      await settle()
+      assert.equal(listCalls, 1)
+      intervals[0]()
+      await settle()
+      assert.equal(listCalls, 2)
+      assert.equal(feed.getSnapshot('session-1')[0].id, '__terminal_activity_error__', 'the failed list is visible')
+      intervals[0]()
+      await settle()
+      assert.equal(listCalls, 3, 'the next list poll is now pending')
+      const running = feed.getSnapshot('session-1').find((item) => item.id === 's1')
+      assert.equal(running?.status, 'running')
+      assert.equal(typeof running?.onStop, 'function')
+      let settled = false
+      const stopping = running.onStop().then((value) => { settled = true; return value })
+      await settle()
+      assert.equal(settled, false, 'a successful stop reports completion only after the replacement snapshot is published')
+      assert.equal(feed.getSnapshot('session-1')[0].id, '__terminal_activity_error__', 'the stale error stays until the fresh snapshot replaces it')
+      releaseList(reply({ ok: true, value: { sessions: [live] } }))
+      assert.equal(await stopping, true, 'the stop action still succeeds')
+      assert.equal(listCalls, 4, 'waiting for the old read is followed by one fresh list read')
+      assert.equal(calls.filter((call) => call.url === '/win-mb/sessions.stop').length, 1)
+      assert.deepEqual(feed.getSnapshot('session-1').map((item) => item.id), ['s1'], 'the stale error row is gone')
+      assert.equal(feed.getSnapshot('session-1')[0].status, 'canceled', 'the published row reflects the stopped session')
+      off()
     } finally {
       globalThis.fetch = originalFetch
       globalThis.setInterval = originalSetInterval

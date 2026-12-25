@@ -16,7 +16,7 @@ Requires Node `^24.22.3 || >=26.13.1` — the range this package declares, match
 
 ### Release verification (2026-12-26)
 
-On the pinned dsh 0.3.0-rc.1 runtime, the driver passes on both the default and pinned fixtures (`git_bash`, `wsl_bash` and `pwsh` all okay) and the full audit reports **731 passed, 0 failed, 2 skipped**. The same code and tests were copied byte-for-byte to a separate checkout whose `@deepseek-ai/*` packages resolve to dsh **0.4.0-alpha.1**: its driver also passes both fixtures and its audit reports the same **731 passed, 0 failed, 2 skipped**. This is the evidence for the 0.4 line in `engines.dsh`; CI remains pinned to 0.3.0-rc.1.
+On the pinned dsh 0.3.0-rc.1 runtime, the driver passes on both the default and pinned fixtures (`git_bash`, `wsl_bash` and `pwsh` all okay) and the full audit reports **734 passed, 0 failed, 2 skipped**. The same code and tests were copied byte-for-byte to a separate checkout whose `@deepseek-ai/*` packages resolve to dsh **0.4.0-alpha.1**: its driver also passes both fixtures and its audit reports the same **734 passed, 0 failed, 2 skipped**. This is the evidence for the 0.4 line in `engines.dsh`; CI remains pinned to 0.3.0-rc.1.
 
 ## `pnpm test` — the driver (a verdict)
 

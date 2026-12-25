@@ -19,13 +19,16 @@
 - **An intentionally stopped or closed terminal is no longer painted as a failure.** Terminal item state now comes first from the host's `endedReason`: stopped, idle or cancelled sessions read as canceled, closed or disposed ones as inactive, and a non-zero exit code is only failed for the remaining exited case. This removes the red failure cross caused by Windows' exit code 1 on an intentional close.
 - **A replacement SSH approval gets a fresh card.** The custom approval flow is keyed by the pending request (falling back to its call id), so when one pending approval replaces another in the same composer slot, the new request does not inherit the previous request's submitting, settled or Remember state. Updates to the same request keep the card mounted so its settled notice still works.
 - **Stale wording and leftover host labels were removed.** The npm description now describes the terminal tool as local, and the README, configuration, conversation-row and terminal docs match the shipped card and Session-panel behavior.
+- **Concurrent terminal opens share one backend build.** The lazy per-dialect executor cache now queries shell-row pins inside a single per-dialect queue. Concurrent first opens no longer build twice and leak one fiber; a changed path rebuilds once, disposes the previous backend, and a failed build can be retried by the next open.
+- **A full terminal session cap is checked before approval.** The same per-conversation and host-wide capacity rules now guard the open before any approval prompt (and again at admission), so an open that would be refused does not ask first.
+- **A successful terminal Stop replaces a stale activity error.** When a list poll is in flight, Stop now waits for it, takes one fresh snapshot, and publishes the cleared error and stopped session before the action resolves.
 
 ## Compatibility
 
 - **Upgrade action — terminal backend settings.** Any local `gitBash.bashPath`, `wslBash.wslPath`, `wslBash.wslDistro` or `msys2Bash.bashPath` on the terminal row is ignored with a warning; move each value to the matching shell row before relying on it. The terminal page no longer edits them.
 - **Upgrade action — unconfined terminal behavior.** `allowUnconfined: false` is no longer a hard prohibition: an allowed one-shot DSH approval can start the session. If you relied on that setting to keep terminals off, disable the terminal row instead. `allowUnconfined: true` remains the default and still opens without a prompt.
 - No tool names, parameters or result shapes change. `engines.node` is unchanged.
-- Verified on dsh 0.3.0-rc.1 and 0.4.0-alpha.1: the audit reports **731 passed, 0 failed, 2 skipped** on both, and the driver passes on both default and pinned fixtures (`git_bash`, `wsl_bash` and `pwsh` all run).
+- Verified on dsh 0.3.0-rc.1 and 0.4.0-alpha.1: the audit reports **734 passed, 0 failed, 2 skipped** on both, and the driver passes on both default and pinned fixtures (`git_bash`, `wsl_bash` and `pwsh` all run).
 
 # dsh-win-multi-bash v0.9.0
 
