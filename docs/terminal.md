@@ -22,6 +22,8 @@ The backend is the dialect registry. `shell` names one of the local dialects tha
 
 `terminal.defaultShell` picks the default; a dialect that declares no session is never offered.
 
+**Executable settings live on each shell's own row.** The terminal page edits only its own session knobs (`terminal.*`). For Git Bash's executable, the WSL launcher or distribution, or the MSYS2 executable, use the matching `git_bash`, `wsl_bash` or `msys2_bash` Configure page. `terminal` reads those live values when it opens a session; if the path or distro changed, it rebuilds that backend for the next open. There is no duplicated path/distro form here to set or diverge. An old terminal row that still carries `gitBash.bashPath`, `wslBash.wslPath` / `wslDistro` or `msys2Bash.bashPath` loads, ignores them and logs one migration warning.
+
 **No remote sessions.** 0.8.0 removed the terminal row's SSH backend: a persistent remote PTY would sit outside the host-authorization gate, so remote work goes through the approval-gated `ssh_shell` (one channel per call, no TTY) and `ssh_scp` (SFTP on the same registry). `terminal` therefore opens local shells only; `shell: "ssh_shell"` is not a valid value, and the old six `sshShell` pins on a terminal row (`sshPath`, `sshHost`, `sshUser`, `sshPort`, `acceptNewHostKeys`, `connectTimeoutMs`) are parsed-and-ignored with one warning so an existing profile still loads.
 
 **One shell per session, using the user's own startup files.** `-i` only — no `--noprofile --norc` — because the aliases and exported functions a session exists to preserve are exactly what those files set up.

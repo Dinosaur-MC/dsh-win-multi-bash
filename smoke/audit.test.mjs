@@ -2454,7 +2454,7 @@ console.log('\n[A] unit + [B] boot: the SSH dialect (remote effects, no local sa
   const {
     CLIENT_ROWS: SSH_CLIENT_ROWS, PATCH_ROWS: SSH_PATCH_ROWS, EXPORT_SUBPATHS: SSH_EXPORT_SUBPATHS,
     SHELL_DIALECTS: SSH_DIALECTS, TERMINAL_BACKENDS: SSH_TERMINAL_BACKENDS,
-    REMOTE_FAMILY_TOOL_NAMES, dialectById: sshDialectById, dialectTerminalFields: registryTerminalFields,
+    REMOTE_FAMILY_TOOL_NAMES, dialectById: sshDialectById,
   } = await import(libUrl('tool-bash', 'types', 'registry.js'))
   const { validateShellDialects, REGISTRY_ERROR_PREFIX } = await import(libUrl('shell-dialects.js'))
   const sshTool = await import(libUrl('tool-bash', 'types', 'ssh-shell.js'))
@@ -2522,12 +2522,9 @@ console.log('\n[A] unit + [B] boot: the SSH dialect (remote effects, no local sa
     assert.deepEqual(declaration.fields, [{ leaf: 'hosts', kind: 'hosts' }])
     // The ssh dialect used to keep a second, session-only pin set. A persistent
     // remote PTY would bypass the host-authorization gate, so the declaration is
-    // gone and the fallback simply returns its one field list.
+    // gone and there is no terminal-only projection to fall back to.
     assert.equal(declaration.terminal, undefined)
     assert.equal(declaration.terminalFields, undefined)
-    assert.deepEqual(registryTerminalFields(declaration), declaration.fields)
-    assert.deepEqual(registryTerminalFields({ fields: declaration.fields }), declaration.fields)
-    assert.deepEqual(registryTerminalFields(undefined), [])
   })
 
   test('the declaration reaches every derived surface, and the row ships opt-in', () => {
@@ -7784,8 +7781,7 @@ console.log('\n[A] unit: the interactive terminal row (registry-derived backends
   // session mechanism's boundaries are pinned here against a fake PTY, so a real
   // shell is only needed for the state-persistence boot test further down.
   const { TERMINAL_BACKENDS, TERMINAL_ROWS: TERMINAL_FORM_ROWS, CLIENT_ROWS: TERMINAL_CLIENT_ROWS,
-    EXPORT_SUBPATHS: TERMINAL_EXPORTS, PATCH_ROWS: TERMINAL_PATCHES, TERMINAL_ROW, SHELL_DIALECTS: TERMINAL_DIALECTS,
-    dialectTerminalFields } =
+    EXPORT_SUBPATHS: TERMINAL_EXPORTS, PATCH_ROWS: TERMINAL_PATCHES, TERMINAL_ROW, SHELL_DIALECTS: TERMINAL_DIALECTS } =
     await import(libUrl('tool-bash', 'types', 'registry.js'))
   const terminalTool = await import(libUrl('tool-bash', 'types', 'terminal.js'))
   const { ShellExecutorBase } = await import(libUrl('shell-executor.js'))
@@ -7819,13 +7815,13 @@ console.log('\n[A] unit: the interactive terminal row (registry-derived backends
     assert.deepEqual(TERMINAL_FORM_ROWS[0].fields.map((knob) => knob.key),
       TERMINAL_CLIENT_ROWS[TERMINAL_CLIENT_ROWS.length - 1].fields.map((knob) => knob.key))
     assert.deepEqual(TERMINAL_FORM_ROWS[0].fields[0].options, TERMINAL_BACKENDS.map((backend) => backend.toolName))
-    // The pins are the dialects' OWN session leaves, under their own partitions — the
-    // SESSION list, which for the ssh dialect is `terminalFields` (the ssh command row
-    // edits the host registry instead, so its `fields` is not what a session pins).
+    // Terminal edits only its own knobs. Each shell's executable and distro are
+    // edited once on that shell's own page; no backend partition may reappear here.
+    for (const knob of TERMINAL_FORM_ROWS[0].fields)
+      assert.equal(knob.path[0], TERMINAL_ROW.configKey, knob.key + ' must belong to the terminal partition')
     for (const backend of TERMINAL_BACKENDS)
-      for (const own of dialectTerminalFields(TERMINAL_DIALECTS.find((dialect) => dialect.id === backend.dialectId)))
-        assert.ok(TERMINAL_FORM_ROWS[0].fields.some((knob) => knob.key === backend.configKey + '.' + own.leaf),
-          backend.configKey + '.' + own.leaf + ' must be pinnable from the session row too')
+      assert.ok(!TERMINAL_FORM_ROWS[0].fields.some((knob) => knob.path[0] === backend.configKey),
+        backend.configKey + ' must not be duplicated on the terminal row')
   })
 
   test('a state-transition notice only fires for an idle loop, and may open a turn', () => {
@@ -7862,8 +7858,31 @@ console.log('\n[A] unit: the interactive terminal row (registry-derived backends
     assert.equal(terminalTool.Config({ terminal: { idleMs: 0 } }).terminal.idleMs.get(), 0, 'a stored 0 survives the schema')
     assert.equal(schema.terminal.allowUnconfined.get(), true)
     assert.equal(schema.terminal.notices.get(), false, 'automatic notices stay off until the row turns them on')
-    for (const backend of TERMINAL_BACKENDS)
-      assert.ok(schema[backend.configKey] !== undefined, backend.configKey + ' must have a pin partition')
+    for (const backend of TERMINAL_BACKENDS) {
+      assert.ok(schema[backend.configKey] !== undefined, backend.configKey + ': the old pin partition is still accepted for an old profile')
+      assert.deepEqual(Object.keys(schema[backend.configKey]), [], 'the empty old partition is not a second editable setting')
+    }
+    const legacy = terminalTool.Config({ gitBash: { bashPath: 'C:/legacy/bash.exe' } })
+    assert.equal(legacy.gitBash.bashPath, 'C:/legacy/bash.exe', 'an old value is readable only so apply can name it in the migration warning')
+    assert.equal(typeof legacy.gitBash.bashPath?.get, 'undefined', 'an old pin must not become a live terminal setting again')
+  })
+
+  test('shellRowPins reads the shell own row live and falls back to its saved options when disabled', () => {
+    const git = TERMINAL_DIALECTS.find((dialect) => dialect.toolName === 'git_bash')
+    assert.ok(git?.fields?.some((field) => field.leaf === 'bashPath'), 'git declares its executable on its own row')
+    const rowName = 'dsh-win-multi-bash/' + git.specifier
+    const liveCtx = { get: (name) => name === 'loader' ? { entries: () => [{
+      options: { name: rowName, config: { [git.configKey]: { bashPath: 'C:/raw/bash.exe' } } },
+      fiber: { effectiveConfig: { [git.configKey]: { bashPath: { get: () => 'C:/live/bash.exe' } } } },
+    }] } : undefined }
+    assert.deepEqual(terminalTool.shellRowPins(liveCtx, git), { bashPath: 'C:/live/bash.exe' }, 'the live row wins')
+    const rawCtx = { get: () => ({ entries: () => [{
+      options: { name: rowName, config: { [git.configKey]: { bashPath: 'C:/saved/bash.exe' } } },
+    }] }) }
+    assert.deepEqual(terminalTool.shellRowPins(rawCtx, git), { bashPath: 'C:/saved/bash.exe' }, 'a disabled/missing fiber keeps its saved path')
+    assert.deepEqual(terminalTool.shellRowPins({}, git), {}, 'no Loader means executor-default discovery')
+    assert.deepEqual(terminalTool.shellRowPins({ get: () => { throw new Error('loader is not injected') } }, git), {}, 'a probe-safe getter never breaks opening')
+    assert.deepEqual(terminalTool.shellRowPins({ loader: { entries: () => [] } }, git), {}, 'a missing shell row means defaults')
   })
 
   test('every capable dialect supplies the interactive argv its substrate needs', () => {
@@ -9099,13 +9118,18 @@ console.log('\n[B] boot integration: the terminal row over a REAL PTY (state mus
   // fixture pins the probed Git Bash (never a hardcoded path) and a small output
   // cap so truncation is observable without megabytes of output.
   const TERMINAL_FIXTURE_ROWS = (configLines) => CORE_ROW_ONLY + [
+    // The Git Bash row is the one source for its executable path; it sits beside
+    // the terminal row, never inside the terminal's config.
+    '- id: win-mb-tool-git',
+    "  name: 'dsh-win-multi-bash/tool-git-bash'",
+    '  config:',
+    '    gitBash:',
+    "      bashPath: '" + GIT_BASH.replaceAll(String.fromCharCode(92), String.fromCharCode(92) + String.fromCharCode(92)) + "'",
     '- id: win-mb-tool-terminal',
     "  name: 'dsh-win-multi-bash/tool-terminal'",
     '  config:',
     '    terminal:',
     ...configLines.map((line) => '      ' + line),
-    '    gitBash:',
-    "      bashPath: '" + GIT_BASH.replaceAll(String.fromCharCode(92), String.fromCharCode(92) + String.fromCharCode(92)) + "'",
     '',
   ].join('\n')
   /**
@@ -10686,17 +10710,18 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     assert.doesNotMatch(en['requireSandboxRemote.hint'], /Local:/)
   })
 
-  test('the terminal row groups its three local partitions under headings, in order', () => {
+  test('the terminal row groups its own two partitions under headings, in order', () => {
     const row = ROWS.find((entry) => entry.rowId === 'win-mb-tool-terminal')
     const groups = row.fields.map((knob) => knob.group)
-    assert.deepEqual([...new Set(groups)], ['session', 'output', 'backends'], 'the ssh session group is gone')
+    assert.deepEqual([...new Set(groups)], ['session', 'output'], 'there is no duplicated backend group and no ssh session group')
     const firstOf = (group) => row.fields.find((knob) => knob.group === group).path.join('.')
     assert.equal(firstOf('session'), 'terminal.defaultShell')
     assert.equal(firstOf('output'), 'terminal.rows')
-    assert.match(firstOf('backends'), /^(gitBash|wslBash|msys2Bash)\./)
+    assert.ok(row.fields.every((knob) => knob.path[0] === 'terminal'), 'every field is the terminal row\'s own')
     assert.equal(en['group.session'], 'Session')
     assert.equal(en['group.output'], 'Output and waiting')
-    assert.equal(en['group.backends'], 'Backend executables')
+    assert.equal(en['group.backends'], undefined, 'the removed Backend executables heading is gone')
+    assert.equal(zh['group.backends'], undefined, 'and its Chinese copy is gone')
     assert.equal(en['group.ssh'], undefined, 'no SSH-session heading survives')
     assert.equal(en['sshShell.sshHost'], undefined, 'no terminal-row SSH pin strings survive')
   })
@@ -10708,22 +10733,23 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     const state = form.project()
     const tree = RowConfigCard({ view: 'page', t: (key) => en[key] ?? key, useRowForm: (select) => select(state), edit: () => {}, resetField: () => {}, save: () => {}, discard: () => {} })
     const headings = flattenTree(tree).filter((node) => node.type === 'h4' && node.props?.className === 'dshwmb-group')
-    assert.deepEqual(headings.map((node) => node.children[0]), ['Session', 'Output and waiting', 'Backend executables'])
+    assert.deepEqual(headings.map((node) => node.children[0]), ['Session', 'Output and waiting'])
     assert.ok(headings.every((node) => node.props['aria-level'] === 4), 'the group heading sits at level 4')
     form.dispose()
   })
 
-  await testAsync('an old terminal row carrying sshShell pins still projects and renders', async () => {
+  await testAsync('an old terminal row carrying sshShell and backend pins still projects and renders without fields', async () => {
     const terminalRow = ROWS.find((entry) => entry.rowId === 'win-mb-tool-terminal')
-    const scope = fakeScope({ value: { terminal: { defaultShell: 'git_bash' }, sshShell: { sshPath: 'ssh.exe', sshHost: 'win-host.example.com', sshPort: 2222 } } })
+    const scope = fakeScope({ value: { terminal: { defaultShell: 'git_bash' }, sshShell: { sshPath: 'ssh.exe', sshHost: 'win-host.example.com', sshPort: 2222 }, gitBash: { bashPath: 'C:/old/bash.exe' } } })
     const form = new RowConfigForm(scope, terminalRow)
     try {
       const state = form.project()
       const tree = RowConfigCard({ view: 'page', t: (key) => en[key] ?? key, useRowForm: (select) => select(state), edit: () => {}, resetField: () => {}, save: () => {}, discard: () => {} })
       const fields = flattenTree(tree).filter((node) => node.type === 'SettingsValueField')
       assert.equal(fields.some((field) => String(field.props.id).includes('sshShell')), false, 'no SSH field is rendered')
+      assert.equal(fields.some((field) => String(field.props.id).includes('gitBash')), false, 'no old backend pin field is rendered')
       const headings = flattenTree(tree).filter((node) => node.type === 'h4' && node.props?.className === 'dshwmb-group')
-      assert.deepEqual(headings.map((node) => node.children[0]), ['Session', 'Output and waiting', 'Backend executables'])
+      assert.deepEqual(headings.map((node) => node.children[0]), ['Session', 'Output and waiting'])
     } finally { form.dispose() }
   })
   test('numeric hints state the Host-backed default exactly once', () => {
