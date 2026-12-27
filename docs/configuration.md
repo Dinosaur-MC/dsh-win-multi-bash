@@ -2,6 +2,15 @@
 
 Every row carries its own configuration — each tool row its tool-layer switch and backend partition, the core row the self-heal switch and the pwsh policy — and every knob is declared `.volatile()`, which is what makes it addressable by the runtime's settings service.
 
+## Where the configuration lives
+
+The same per-row form is reachable from two places, backed by the same `RowConfigForm` instance and the same staged draft:
+
+- **Settings → Win multi bash** — a segmented tab bar with one tab per row the Host currently serves: the core row plus every loaded tool row. Unloaded rows get no tab, and the bar follows availability while the page is open (a disappearing active row falls back to another served row, and the user's pick returns when that row is served again). The core row is the default tab while it is available; with no served rows the page says so instead of showing an empty form. Each tab keeps its draft while you switch tabs, and leaving the page discards drafts on every tab, not just the visible one.
+- **Plugins → dsh-win-multi-bash** — the bundle and row **Configure** pages. The core row's bundle card and each tool row's card share their form with the matching Settings tab, so a draft staged in either place is visible in both.
+
+Within every row form the commonly changed options come first (background jobs, working directory, timeout and sandbox stance on the shell rows; the host table on SSH; the Session group on Terminal), and the rarely adjusted knobs sit in a native **Advanced options** disclosure that is closed by default. No field is dropped: an option the Host serves but the layout does not name stays in the primary group.
+
 ## The Plugins page
 
 The Web **Plugins** page edits it: open **Plugins** in the sidebar, open the `dsh-win-multi-bash` bundle, and each row has a **Configure** page.
@@ -12,7 +21,7 @@ That is also why the bundle inserts its core row — `win-mb-plugin`, `name: 'ds
 
 ## Rows and options
 
-| Row | Options (in page order) |
+| Row | Options (schema order) |
 | --- | --- |
 | `git_bash` | Background jobs (`enableRunInBackground`); `cwd`, `timeoutMs`, `maxTimeoutMs`, `maxOutputBytes`, `maxSpillBytes`, `graceMs`; `bashPath`; sandbox stance (`auto` / `none`); `probeTimeoutMs`; `requireSandbox`; unwrapped-run notice (`sandboxNotice`: `once` by default, `always` to keep the short marker on every degraded run) |
 | `wsl_bash` | The same tool-layer switch plus the same set under `wslBash`, `wslPath` and `wslDistro`; the stance list adds `bwrap` |
@@ -21,14 +30,14 @@ That is also why the bundle inserts its core row — `win-mb-plugin`, `name: 'ds
 | `terminal` | Interactive sessions: `defaultShell` (which **local** dialect `open` uses by default — `git_bash`, `wsl_bash` or `msys2_bash`); `maxSessions`; `maxSessionsTotal` (deployment-wide ceiling); `idleMs`; `notices` (Allow automatic notices — the master permission for every automatic notice, off by default; an `open` may mute one session further with `notify: false`, never opt one back in); `quietNoticeMs` (active/quiet sampling interval, `0` off); `rows` / `cols`; `maxBufferBytes`; `waitMs` / `quietMs` / `maxWaitMs`; `allowUnconfined` (default `true`: open runs unconfined directly; `false`: opening a session requires one-shot DSH approval, and only `allowed-once` permits it to start; each new session asks again); the page groups these as Session and Output and waiting. There are no per-backend executable fields here: set Git Bash's path, the WSL launcher/distribution, or MSYS2's path on the matching shell's own Configure page (`gitBash.bashPath`, `wslBash.wslPath` / `wslDistro`, `msys2Bash.bashPath`). `terminal` reads those live values when it opens its next session and rebuilds that backend when they change, so the same setting is never edited (or diverges) here. There is no SSH session backend and no SSH pin on this row: remote work goes through the approval-gated `ssh_shell` / `ssh_scp` tools. A profile that still carries the six old pins under `sshShell` on this row, or the old local backend pins (`gitBash.bashPath`, `wslBash.wslPath` / `wslDistro`, `msys2Bash.bashPath`), loads, ignores them and logs one migration warning per ignored group. |
 | `win-mb-plugin` (core) | `guardSandboxTemp` (default on), `tempWatchMs` (default 10000 ms, floor 1000), `pwshPolicy` (`off` by default / `prefer` / `hide` — see [The pwsh policy](#the-pwsh-policy)) |
 
-The list is exactly the volatile projection of each row's `Config` schema; the audit pins both sides (`volatilePaths` of the host configs against the browser half's field table), so a knob added to a backend without `.volatile()` cannot silently stay YAML-only, and the page cannot offer a field the Host would refuse.
+The list is exactly the volatile projection of each row's `Config` schema; the audit pins both sides (`volatilePaths` of the host configs against the browser half's field table), so a knob added to a backend without `.volatile()` cannot silently stay YAML-only, and the page cannot offer a field the Host would refuse. The table lists the schema order; the rendered forms apply the primary/advanced layout described above.
 
 ## Live semantics
 
 - **Live reads.** Volatile fields are live references, and the executors read them through `.get()` at use time. A path, distro, stance, timeout or hardening change applies to the next command without reloading the row.
 - **Two knobs need the row's next load**, because they shape the tool's *schema*: `enableRunInBackground` (the advertised `run_in_background` argument) and the escalation surface (`sandbox_permissions`, advertised at load from the probe verdict).
-- **One behaviour switch is deliberately not on the page.** `promoteOnTimeout` (default on) keeps a foreground command that reaches its timeout running as a background job — visible and killable through the job tools — instead of killing it, matching dsh's own bash. It is non-volatile because it is a deployment stance rather than a live knob: set it in the row's YAML and it applies on the row's next load. With `enableRunInBackground: false`, or with no job registry composed, a timeout kills the command exactly as before.
-- The page exists while the Host serves that row's namespace (`whileServed`), so a row that is switched off shows no Configure control.
+- **Promote on timeout** is live too: `promoteOnTimeout` (default on) keeps a foreground command that reaches its timeout running as a background job — visible and killable through the job tools — instead of killing it, matching dsh's own bash. With `enableRunInBackground: false`, or with no job registry composed, a timeout kills the command exactly as before.
+- A row's Configure page and Settings tab exist while the Host serves that row's namespace (`whileServed`), so a row that is switched off shows no Configure control and no tab.
 
 ## Defaults and switches
 

@@ -7302,11 +7302,12 @@ console.log('\n[A] unit: sandbox private temp guard (self-heal for the sandbox p
     assert.ok(!client.includes('["plugins.row.config", rowKey(CORE_ROW_ID)]'), 'the core row page must not carry it')
     assert.ok(client.includes('["plugins.bundle.config", CORE_ROW_ID]'), 'the bundle seat under the served namespace')
     assert.ok(client.includes('["plugins.bundle.config", PACKAGE_NAME]'), 'and under the package name the contract words it with')
-    // Listed exactly once, as the README words it. Measured on this host (2026-10-17):
-    // a `settings.section` contribution rendered the same form a second time, as an
-    // unlabelled top-level Settings entry, because a section registration here carries
-    // no label at all. The bundle card is the one place.
-    assert.ok(!client.includes('ctx.slots.inject("settings.section"'), 'the Settings panel must not carry a second copy')
+    // The same core form is also a Settings panel page. A `settings.section`
+    // registration needs its own localized label; without one it renders as an
+    // unlabelled navigation entry.
+    assert.ok(client.includes('ctx.slots.inject("settings.section"'), 'the Settings panel carries the core form section')
+    assert.ok(client.includes('label: () =>'), 'the section registration supplies a localized label')
+    assert.ok(client.includes('"settings.nav"'), 'the nav label comes from the dictionary, in both languages')
   })
 
   await testAsync('pwsh policy exposes three volatile modes and defaults to off', async () => {
@@ -9945,7 +9946,7 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
    */
   const applyWithProbes = (ctx) => client.apply(Object.assign({ get: (name) => ctx[name] }, ctx))
 
-  const { ROWS, rowKey, planOps, RowConfigForm, RowConfigCard, HostsEditor, testHostConnection, hostRowsFrom, hostObjectFromRow, hostObjectsFrom, hostDraftFrom, hostRowErrors, hostsValueProblem, blankHostRow, HOST_FIELDS, en, zh, SHELL_TOOL_NAMES, TERMINAL_TOOL_NAME, ToolCard, toolCardBody, toolCardIo, terminalBody, terminalLabels, cardTitle, shellCard, shellExitLabel, shellStatus, displayCwd, normalizeSegments, cardSummary, cardState, cardOutput, cardInput, callSessionEndpoint } = internals
+  const { ROWS, CORE_ROW_ID, rowKey, planOps, RowConfigForm, RowConfigCard, RowTabsModel, RowSettingsTabs, ROW_TAB_LABEL_KEYS, ROW_FIELD_LAYOUT, rowFieldLayout, HostsEditor, testHostConnection, hostRowsFrom, hostObjectFromRow, hostObjectsFrom, hostDraftFrom, hostRowErrors, hostsValueProblem, blankHostRow, HOST_FIELDS, en, zh, SHELL_TOOL_NAMES, TERMINAL_TOOL_NAME, ToolCard, toolCardBody, toolCardIo, terminalBody, terminalLabels, cardTitle, shellCard, shellExitLabel, shellStatus, displayCwd, normalizeSegments, cardSummary, cardState, cardOutput, cardInput, callSessionEndpoint } = internals
 
   test('the client entry exports exactly the platform plugin triple', () => {
     // Official package-surface rule: a /client entry must not export implementation
@@ -10484,6 +10485,9 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     // And the two dictionaries stay in lockstep: a key added on one side only is
     // the same defect, one edit away.
     assert.deepEqual(Object.keys(en).sort(), Object.keys(zh).sort(), 'en/zh must carry the same key set')
+    for (const key of ['settings.nav', 'settings.tabs', 'settings.tab.core', 'settings.tabsEmpty', 'advancedOptions', 'advancedOptionsMeta'])
+      for (const [language, dict] of [['en', en], ['zh', zh]])
+        assert.ok(typeof dict[key] === 'string' && dict[key].length > 0, `${language} is missing "${key}"`)
   })
 
   test('the boot-path probe contracts the refactor introduced', () => {
@@ -10935,7 +10939,7 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     form.dispose()
   })
 
-  test('the card renders the summary line, and one control per knob on its page', () => {
+  test('the card renders primary options first and folds the rare ones by default', () => {
     // M6: the row-form hook is unconditional, so a summary render needs one too
     // (and calling it proves the hook order does not depend on `view`).
     let summaryHookCalls = 0
@@ -10953,28 +10957,69 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
       useRowForm: (select) => select(state),
       edit: () => {}, resetField: () => {}, save: () => {}, discard: () => {},
     })
+    const collect = (root) => {
+      const nodes = []
+      const walk = (node) => {
+        if (node === undefined || node === null) return
+        if (Array.isArray(node)) { for (const child of node) walk(child); return }
+        if (typeof node !== 'object') return
+        nodes.push(node)
+        for (const child of node.children ?? []) walk(child)
+      }
+      walk(root)
+      return nodes
+    }
+    const nodes = collect(tree)
+    const isControl = (node) => node.type === 'SettingsValueField' || node.type === 'Checkbox' || node.type === 'SegmentedControl'
     assert.equal(tree.type, 'SettingsForm')
-    assert.equal(tree.children.length, gitRow.fields.length, 'one control per knob')
+    assert.equal(nodes.filter(isControl).length, gitRow.fields.length, 'one control per knob')
     assert.equal(tree.children[0].type, 'div', 'the tool-layer switch is a checkbox row')
-    assert.ok(tree.children.some((child) => child.type === 'SettingsValueField'))
-    // Declaration order: sandbox, probeTimeoutMs, requireSandbox, sandboxNotice —
-    // the notice enum is the last control the form draws.
-    const notice = tree.children[tree.children.length - 1]
-    assert.equal(notice.children[1].type, 'SegmentedControl')
-    assert.deepEqual(notice.children[1].props.options.map((option) => option.value), ['once', 'always'])
-    const sandbox = tree.children[tree.children.length - 4]
-    assert.equal(sandbox.children[1].type, 'SegmentedControl')
-    assert.deepEqual(sandbox.children[1].props.options.map((option) => option.value), ['auto', 'none'])
+    assert.ok(nodes.some((node) => node.type === 'SettingsValueField'))
+    const details = nodes.filter((node) => node.type === 'details')
+    assert.equal(details.length, 1, 'the rare options live in one disclosure')
+    assert.equal(details[0].props.className, 'dshwmb-advanced')
+    assert.equal(details[0].props.open, undefined, 'the disclosure starts collapsed')
+    const summary = details[0].children[0]
+    assert.equal(summary.type, 'summary')
+    assert.equal(summary.props.className, 'dshwmb-advanced-summary')
+    assert.deepEqual(summary.children.slice(1).map((node) => node.children[0]), ['advancedOptions', 'advancedOptionsMeta'])
+    const body = details[0].children[1]
+    assert.equal(body.props.className, 'dshwmb-advanced-body')
+    const layout = rowFieldLayout(gitRow.rowId, gitRow.fields)
+    assert.equal(collect(body).filter(isControl).length, layout.advanced.length, 'every rare knob lives in the disclosure')
+    // Render order is the layout's order: primary controls first, then the folded ones.
+    const idOf = (key) => 'win-mb-' + key.replace(/\./g, '-')
+    const renderedKeys = nodes.flatMap((node) => {
+      if (node.type === 'SettingsValueField' || node.type === 'SegmentedControl') {
+        const knob = gitRow.fields.find((entry) => idOf(entry.key) === node.props.id)
+        return knob === undefined ? [] : [knob.key]
+      }
+      if (node.type === 'Checkbox') {
+        const knob = gitRow.fields.find((entry) => entry.key + '.label' === node.props.label || entry.key.split('.').pop() + '.label' === node.props.label)
+        return knob === undefined ? [] : [knob.key]
+      }
+      return []
+    })
+    assert.deepEqual(renderedKeys, [...layout.primary, ...layout.advanced].map((knob) => knob.key))
+    assert.deepEqual(layout.primary.map((knob) => knob.key), ['enableRunInBackground', 'promoteOnTimeout', 'gitBash.cwd', 'gitBash.timeoutMs', 'gitBash.sandbox'])
+    assert.ok(layout.advanced.some((knob) => knob.key === 'gitBash.maxOutputBytes'))
+    const notice = nodes.find((node) => node.type === 'SegmentedControl' && node.props.id === 'win-mb-gitBash-sandboxNotice')
+    assert.deepEqual(notice.props.options.map((option) => option.value), ['once', 'always'])
+    assert.ok(collect(body).includes(notice), 'the notice enum sits in the collapsed section')
+    const sandbox = nodes.find((node) => node.type === 'SegmentedControl' && node.props.id === 'win-mb-gitBash-sandbox')
+    assert.deepEqual(sandbox.props.options.map((option) => option.value), ['auto', 'none'])
+    assert.ok(!collect(body).includes(sandbox), 'the sandbox stance stays visible without expanding')
     form.dispose()
   })
 
   test('apply gives both rows a page while their namespaces are served', () => {
     const localeRegistrations = []
     const slotRegistrations = []
+    const scopes = new Map()
     const ctx = {
       locale: { register: (ns, dict) => localeRegistrations.push({ ns, dict }), bind: () => (key) => key },
       configForms: {
-        get: () => fakeScope(),
+        get: (id) => { if (!scopes.has(id)) scopes.set(id, fakeScope()); return scopes.get(id) },
         whileServed: (names, callback) => { callback(new Set(names)); return () => {} },
       },
       slots: {
@@ -11002,16 +11047,128 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     assert.equal(composer[0].options.locale, internals.NS)
     assert.equal(typeof composer[0].options.select, 'function')
     assert.equal(typeof composer[0].component, 'function')
-    // The bundle seat comes first, under both candidate keys; then the note. No
-    // `settings.section` entry: that surface showed the same form a second time.
-    assert.deepEqual(detail.map((entry) => entry.options.name), ['plugins.bundle.config', 'plugins.bundle.config', 'plugins.detail.section'])
+    // The bundle seat comes first, under both candidate keys; then the Settings
+    // section with its localized label; then the note.
+    assert.deepEqual(detail.map((entry) => entry.options.name), ['plugins.bundle.config', 'plugins.bundle.config', 'settings.section', 'plugins.detail.section'])
     assert.deepEqual(detail.slice(0, 2).map((entry) => entry.options.key), [internals.CORE_ROW_ID, 'dsh-win-multi-bash'])
     assert.equal(detail[0].component, RowConfigCard)
     assert.equal(typeof detail[0].options.inject().hooks.rowForm.getSnapshot, 'function')
-    for (const entry of detail.slice(2)) {
-      assert.equal(entry.options.locale, internals.NS)
-      assert.equal(entry.options.id, 'dsh-win-multi-bash:core')
+    const section = detail[2]
+    assert.equal(section.options.id, 'win-mb-bash')
+    assert.equal(section.options.order, 30)
+    assert.equal(section.options.locale, internals.NS)
+    assert.equal(section.options.label(), 'settings.nav', 'the nav label resolves through the locale service')
+    assert.equal(section.component, RowSettingsTabs)
+    assert.equal(typeof section.options.inject().hooks.rowForm.getSnapshot, 'function')
+    const settingsFace = section.options.inject()
+    const initial = settingsFace.hooks.rowForm.getSnapshot()
+    const expectedTabs = [CORE_ROW_ID, ...ROWS.map((row) => row.rowId)]
+    assert.equal(initial.activeId, CORE_ROW_ID, 'the core row is the first tab')
+    assert.deepEqual(initial.tabs.map((tab) => tab.id), expectedTabs)
+    assert.deepEqual(initial.tabs.map((tab) => tab.labelKey), expectedTabs.map((id) => ROW_TAB_LABEL_KEYS[id]))
+    assert.ok(initial.fields.some((field) => field.key === 'guardSandboxTemp'), 'the core tab renders the core row form')
+    const settingsProps = () => ({
+      t: (key) => en[key] ?? key,
+      useRowForm: (select) => select(settingsFace.hooks.rowForm.getSnapshot()),
+      selectTab: settingsFace.selectTab,
+      edit: settingsFace.edit,
+      resetField: settingsFace.resetField,
+      save: settingsFace.save,
+      discard: settingsFace.discard,
+    })
+    const initialTree = section.component(settingsProps())
+    assert.equal(initialTree.type, 'div')
+    assert.equal(initialTree.props.className, 'dshwmb-settings-tabs')
+    const [segments, panel] = initialTree.children
+    assert.equal(segments.type, 'div')
+    assert.equal(segments.props.role, 'tablist')
+    assert.equal(segments.props['aria-label'], 'Configuration sections')
+    assert.equal(segments.children.length, expectedTabs.length)
+    for (const [index, button] of segments.children.entries()) {
+      assert.equal(button.type, 'button')
+      assert.equal(button.props.role, 'tab')
+      assert.equal(button.props.id, `dshwmb-tab-${expectedTabs[index]}`)
+      assert.equal(button.props['aria-controls'], expectedTabs[index] === CORE_ROW_ID ? `dshwmb-tabpanel-${CORE_ROW_ID}` : undefined, 'only the rendered panel is referenced')
+      assert.equal(button.props['aria-selected'], expectedTabs[index] === CORE_ROW_ID)
+      assert.equal(button.props.tabIndex, expectedTabs[index] === CORE_ROW_ID ? 0 : -1)
+      assert.equal(button.props['data-active'], expectedTabs[index] === CORE_ROW_ID ? '' : undefined)
     }
+    assert.equal(segments.children[0].children[0], 'Core')
+    assert.equal(segments.children[1].children[0], 'Git Bash')
+    assert.equal(panel.type, 'div')
+    assert.equal(panel.props.role, 'tabpanel')
+    assert.equal(panel.props.id, `dshwmb-tabpanel-${CORE_ROW_ID}`)
+    assert.equal(panel.props['aria-labelledby'], `dshwmb-tab-${CORE_ROW_ID}`)
+    assert.equal(panel.children[0].type, 'SettingsForm', 'the Settings section renders the core-row form in the active panel')
+    // The Settings tabs and the Plugins-page bundle card share the same core
+    // RowConfigForm: a draft staged on either surface shows up on the other.
+    const coreCardFace = detail[0].options.inject()
+    coreCardFace.edit('tempWatchMs', '20000')
+    const coreDraft = settingsFace.hooks.rowForm.getSnapshot()
+    assert.equal(coreDraft.dirty, true, 'the Settings tab sees the draft staged on the bundle card')
+    assert.equal(coreDraft.fields.find((field) => field.key === 'tempWatchMs').text, '20000')
+    settingsFace.discard()
+    assert.equal(coreCardFace.hooks.rowForm.getSnapshot().dirty, false, 'discarding in Settings drops the shared core draft')
+    // Switching tabs swaps the form state and the ARIA selection.
+    const gitId = 'win-mb-tool-git'
+    settingsFace.selectTab(gitId)
+    const gitState = settingsFace.hooks.rowForm.getSnapshot()
+    assert.equal(gitState.activeId, gitId)
+    assert.ok(gitState.fields.some((field) => field.key === 'gitBash.bashPath'))
+    assert.ok(!gitState.fields.some((field) => field.key === 'guardSandboxTemp'))
+    const gitTree = section.component(settingsProps())
+    const gitSegments = gitTree.children[0]
+    assert.equal(gitSegments.children[0].props['aria-selected'], false)
+    assert.equal(gitSegments.children[1].props['aria-selected'], true)
+    assert.equal(gitSegments.children[1].props['data-active'], '')
+    assert.equal(gitTree.children[1].props.id, `dshwmb-tabpanel-${gitId}`)
+    // Drafts belong to each tab's RowConfigForm, so they survive switching away and back.
+    settingsFace.edit('gitBash.bashPath', 'C:/Git/bin/bash.exe')
+    assert.equal(settingsFace.hooks.rowForm.getSnapshot().dirty, true)
+    const gitPageFace = pages.find((entry) => entry.options.key === rowKey(gitId)).options.inject()
+    assert.equal(gitPageFace.hooks.rowForm.getSnapshot().dirty, true, 'the Plugins-page Git card sees the draft staged in Settings')
+    assert.equal(gitPageFace.hooks.rowForm.getSnapshot().fields.find((field) => field.key === 'gitBash.bashPath').value, 'C:/Git/bin/bash.exe')
+    settingsFace.selectTab(CORE_ROW_ID)
+    assert.equal(settingsFace.hooks.rowForm.getSnapshot().dirty, false, 'the core tab keeps its own clean draft')
+    settingsFace.selectTab(gitId)
+    const back = settingsFace.hooks.rowForm.getSnapshot()
+    assert.equal(back.dirty, true, 'the git tab keeps its staged draft')
+    assert.equal(back.fields.find((field) => field.key === 'gitBash.bashPath').value, 'C:/Git/bin/bash.exe')
+    // Keyboard navigation on the tablist follows the ARIA tab pattern.
+    const keyTree = section.component(settingsProps())
+    let prevented = false
+    keyTree.children[0].props.onKeyDown({ key: 'ArrowRight', preventDefault: () => { prevented = true } })
+    assert.equal(prevented, true)
+    assert.equal(settingsFace.hooks.rowForm.getSnapshot().activeId, 'win-mb-tool-wsl')
+    keyTree.children[0].props.onKeyDown({ key: 'Home', preventDefault: () => {} })
+    assert.equal(settingsFace.hooks.rowForm.getSnapshot().activeId, CORE_ROW_ID)
+    keyTree.children[0].props.onKeyDown({ key: 'End', preventDefault: () => {} })
+    assert.equal(settingsFace.hooks.rowForm.getSnapshot().activeId, expectedTabs[expectedTabs.length - 1])
+    settingsFace.selectTab('not-a-tab')
+    assert.equal(settingsFace.hooks.rowForm.getSnapshot().activeId, expectedTabs[expectedTabs.length - 1], 'unknown tab ids are ignored')
+    // The standalone model forwards its forms' changes into one snapshot and stops on dispose.
+    const firstScope = fakeScope()
+    const secondScope = fakeScope()
+    const wslRow = ROWS.find((row) => row.rowId === 'win-mb-tool-wsl')
+    const firstForm = new RowConfigForm(firstScope, ROWS[0])
+    const secondForm = new RowConfigForm(secondScope, wslRow)
+    const model = new RowTabsModel([
+      { id: 'one', labelKey: 'settings.tab.core', form: firstForm },
+      { id: 'two', labelKey: 'tool.title.wsl_bash', form: secondForm },
+    ])
+    let notifications = 0
+    model.store.subscribe(() => { notifications += 1 })
+    model.selectTab('two')
+    assert.equal(model.store.getSnapshot().activeId, 'two')
+    assert.ok(model.store.getSnapshot().fields.some((field) => field.key === 'wslBash.wslPath'))
+    assert.ok(notifications >= 1)
+    model.edit('wslBash.wslPath', 'C:/Windows/System32/wsl.exe')
+    assert.equal(model.store.getSnapshot().dirty, true)
+    model.discard()
+    assert.equal(model.store.getSnapshot().dirty, false)
+    model.dispose(); firstForm.dispose(); secondForm.dispose()
+    assert.equal(detail[3].options.locale, internals.NS)
+    assert.equal(detail[3].options.id, 'dsh-win-multi-bash:core')
   })
 
   test('the conversation rows cover exactly the dialect tools, keyed by wire name', () => {
@@ -11070,6 +11227,217 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
   }
   /** Expansion overrides for editor rows whose alias makes them start collapsed. */
   const expandRows = (rows) => ({ expandedRows: Object.fromEntries(rows.map((row) => [row.__rowId, true])) })
+  test('every row form puts common options first and folds the rare ones', () => {
+    for (const row of ROWS) {
+      const layout = rowFieldLayout(row.rowId, row.fields)
+      assert.ok(layout.primary.length > 0, row.rowId + ' keeps a visible primary group')
+      assert.ok(layout.advanced.length > 0, row.rowId + ' has rarely used options to fold')
+      assert.deepEqual([...layout.primary, ...layout.advanced].map((knob) => knob.key).sort(), row.fields.map((knob) => knob.key).sort(),
+        row.rowId + ' partitions every field exactly once')
+    }
+    const layoutOf = (rowId) => rowFieldLayout(rowId, ROWS.find((row) => row.rowId === rowId).fields)
+    assert.deepEqual(layoutOf('win-mb-tool-git').primary.map((knob) => knob.key), ['enableRunInBackground', 'promoteOnTimeout', 'gitBash.cwd', 'gitBash.timeoutMs', 'gitBash.sandbox'])
+    assert.ok(layoutOf('win-mb-tool-git').advanced.some((knob) => knob.key === 'gitBash.maxSpillBytes'))
+    assert.deepEqual(layoutOf('win-mb-tool-wsl').primary.map((knob) => knob.key), ['enableRunInBackground', 'promoteOnTimeout', 'wslBash.wslDistro', 'wslBash.cwd', 'wslBash.timeoutMs', 'wslBash.sandbox'])
+    assert.ok(layoutOf('win-mb-tool-ssh').primary.some((knob) => knob.key === 'sshShell.hosts'))
+    assert.ok(layoutOf('win-mb-tool-ssh').advanced.some((knob) => knob.key === 'sshShell.maxOutputBytes'))
+    assert.ok(layoutOf('win-mb-tool-terminal').primary.every((knob) => knob.group === 'session'), 'terminal session basics stay visible')
+    assert.ok(layoutOf('win-mb-tool-terminal').advanced.every((knob) => knob.group === 'output'), 'terminal output tuning folds away')
+    const coreLayout = rowFieldLayout(CORE_ROW_ID, internals.CORE_ROW.fields)
+    assert.equal(coreLayout.advanced.length, 0, 'the three core options all stay visible')
+    assert.deepEqual(coreLayout.primary.map((knob) => knob.key), internals.CORE_ROW.fields.map((knob) => knob.key))
+    const unknown = rowFieldLayout('not-a-row', ROWS[0].fields)
+    assert.equal(unknown.advanced.length, 0)
+    assert.equal(unknown.primary.length, ROWS[0].fields.length, 'an unknown layout never drops a field')
+    for (const row of [...ROWS, internals.CORE_ROW]) {
+      const scope = fakeScope()
+      const form = new RowConfigForm(scope, row)
+      const state = form.project()
+      const tree = RowConfigCard({ view: 'page', t: (key) => en[key] ?? key, useRowForm: (select) => select(state), edit: () => {}, resetField: () => {}, save: () => {}, discard: () => {} })
+      const nodes = flattenTree(tree)
+      const isControl = (node) => node.type === 'SettingsValueField' || node.type === 'Checkbox' || node.type === 'SegmentedControl' || node.type === HostsEditor
+      assert.equal(nodes.filter(isControl).length, row.fields.length, row.rowId + ' still renders every knob once')
+      const details = nodes.filter((node) => node.type === 'details')
+      if (row.rowId === CORE_ROW_ID) {
+        assert.equal(details.length, 0, 'the core row has no fold')
+      } else {
+        assert.equal(details.length, 1, row.rowId + ' has one advanced fold')
+        assert.equal(details[0].props.open, undefined, row.rowId + ' starts folded')
+        assert.equal(details[0].props.key, 'dshwmb-advanced-' + row.rowId, 'the fold state is keyed per row so it does not leak across tabs')
+        assert.equal(details[0].children[0].type, 'summary')
+        assert.equal(details[0].children[0].props.className, 'dshwmb-advanced-summary')
+        const body = details[0].children[1]
+        assert.equal(flattenTree(body).filter(isControl).length, rowFieldLayout(row.rowId, row.fields).advanced.length)
+      }
+      form.dispose()
+    }
+    const cssText = internals.CSS
+    assert.ok(cssText.includes('.dshwmb-advanced{'), 'the advanced fold has a stylesheet rule')
+    assert.ok(cssText.includes('.dshwmb-advanced-summary{'), 'the summary has a quiet disclosure style')
+    assert.ok(cssText.includes('.dshwmb-advanced-summary::-webkit-details-marker{display:none}'), 'the native marker is hidden')
+    assert.ok(cssText.includes('.dshwmb-advanced[open] .dshwmb-advanced-chevron'), 'the chevron turns when opened')
+    const emptyForm = new RowConfigForm(fakeScope(), { rowId: 'not-a-row', fields: [] })
+    assert.deepEqual(rowFieldLayout(undefined, []), { primary: [], advanced: [] })
+    const emptyTree = internals.renderRowConfigForm(emptyForm.project(), { save: () => {}, discard: () => {} }, (key) => en[key] ?? key)
+    assert.equal(emptyTree.type, 'SettingsForm')
+    assert.equal(flattenTree(emptyTree).filter((node) => node.type === 'details').length, 0, 'a row without fields renders no empty fold')
+    emptyForm.dispose()
+  })
+
+  test('unloaded rows get no tab, and the tab bar follows availability changes', () => {
+    const git = ROWS.find((row) => row.rowId === 'win-mb-tool-git')
+    const msys = ROWS.find((row) => row.rowId === 'win-mb-tool-msys2')
+    const gitScope = fakeScope()
+    const msysScope = fakeScope({ status: 'unavailable' })
+    const gitForm = new RowConfigForm(gitScope, git)
+    const msysForm = new RowConfigForm(msysScope, msys)
+    const model = new RowTabsModel([
+      { id: git.rowId, labelKey: 'tool.title.git_bash', form: gitForm },
+      { id: msys.rowId, labelKey: 'tool.title.msys2_bash', form: msysForm },
+    ])
+    try {
+      let snapshot = model.store.getSnapshot()
+      assert.deepEqual(snapshot.tabs.map((tab) => tab.id), [git.rowId], 'the unloaded row is absent from the tab list')
+      assert.equal(snapshot.activeId, git.rowId)
+      assert.equal(snapshot.rowId, git.rowId, 'the active form carries its row id to the layout')
+      model.selectTab(msys.rowId)
+      assert.equal(model.store.getSnapshot().activeId, git.rowId, 'an unloaded row cannot be selected')
+      const face = model.inject()
+      const render = () => RowSettingsTabs({
+        t: (key) => en[key] ?? key,
+        useRowForm: (select) => select(face.hooks.rowForm.getSnapshot()),
+        selectTab: face.selectTab, edit: face.edit, resetField: face.resetField, save: face.save, discard: face.discard,
+      })
+      let tree = render()
+      assert.equal(tree.children[0].type, 'div')
+      assert.equal(tree.children[0].props.role, 'tablist')
+      assert.deepEqual(tree.children[0].children.map((button) => button.props.id), [`dshwmb-tab-${git.rowId}`])
+      // A row that comes online joins the bar; one that goes away disappears and the bar falls back.
+      msysScope.publish({ status: 'ready', writable: true, revision: 2, value: { enableRunInBackground: true } })
+      snapshot = model.store.getSnapshot()
+      assert.deepEqual(snapshot.tabs.map((tab) => tab.id), [git.rowId, msys.rowId], 'a newly served row gains a tab')
+      model.selectTab(msys.rowId)
+      assert.equal(model.store.getSnapshot().activeId, msys.rowId)
+      assert.equal(model.store.getSnapshot().rowId, msys.rowId)
+      msysScope.publish({ status: 'unavailable' })
+      snapshot = model.store.getSnapshot()
+      assert.deepEqual(snapshot.tabs.map((tab) => tab.id), [git.rowId], 'the unloaded active row loses its tab')
+      assert.equal(snapshot.activeId, git.rowId, 'the active tab falls back to a served row')
+      assert.equal(snapshot.rowId, git.rowId)
+      msysScope.publish({ status: 'ready', writable: true, revision: 3, value: { enableRunInBackground: true } })
+      snapshot = model.store.getSnapshot()
+      assert.equal(snapshot.activeId, msys.rowId, 'the user choice returns when its row is served again')
+      msysScope.publish({ status: 'unavailable' })
+      snapshot = model.store.getSnapshot()
+      assert.equal(snapshot.activeId, git.rowId)
+      gitScope.publish({ status: 'unavailable' })
+      snapshot = model.store.getSnapshot()
+      assert.deepEqual(snapshot.tabs, [])
+      assert.equal(snapshot.activeId, undefined)
+      tree = render()
+      assert.equal(tree.type, 'div')
+      assert.equal(tree.children.length, 1, 'with no served rows there is no empty tablist or form')
+      assert.equal(tree.children[0].type, 'p')
+      assert.equal(tree.children[0].props.className, 'dshwmb-hint')
+      assert.equal(tree.children[0].props.role, 'status')
+      assert.equal(tree.children[0].children[0], en['settings.tabsEmpty'])
+    } finally {
+      model.dispose(); gitForm.dispose(); msysForm.dispose()
+    }
+  })
+  test('the core row is the preferred default tab once it becomes available', () => {
+    const coreScope = fakeScope({ status: 'unavailable' })
+    const gitScope = fakeScope()
+    const coreForm = new RowConfigForm(coreScope, internals.CORE_ROW)
+    const gitForm = new RowConfigForm(gitScope, ROWS.find((row) => row.rowId === 'win-mb-tool-git'))
+    const model = new RowTabsModel([
+      { id: CORE_ROW_ID, labelKey: 'settings.tab.core', form: coreForm },
+      { id: 'win-mb-tool-git', labelKey: 'tool.title.git_bash', form: gitForm },
+    ])
+    try {
+      assert.equal(model.store.getSnapshot().activeId, 'win-mb-tool-git', 'the first served row stands in while the core row is not ready')
+      coreScope.publish({ status: 'ready', writable: true, revision: 2, value: { guardSandboxTemp: true } })
+      assert.equal(model.store.getSnapshot().activeId, CORE_ROW_ID, 'the core row takes the default tab once it is available')
+      model.selectTab('win-mb-tool-git')
+      assert.equal(model.store.getSnapshot().activeId, 'win-mb-tool-git', 'a user choice is kept')
+    } finally { model.dispose(); coreForm.dispose(); gitForm.dispose() }
+  })
+  test('leaving Settings discards drafts on every tab, even with no row served', () => {
+    const git = ROWS.find((row) => row.rowId === 'win-mb-tool-git')
+    const msys = ROWS.find((row) => row.rowId === 'win-mb-tool-msys2')
+    const gitScope = fakeScope()
+    const msysScope = fakeScope()
+    const gitForm = new RowConfigForm(gitScope, git)
+    const msysForm = new RowConfigForm(msysScope, msys)
+    const model = new RowTabsModel([
+      { id: git.rowId, labelKey: 'tool.title.git_bash', form: gitForm },
+      { id: msys.rowId, labelKey: 'tool.title.msys2_bash', form: msysForm },
+    ])
+    try {
+      model.selectTab(msys.rowId)
+      model.edit('msys2Bash.bashPath', 'C:/msys64/usr/bin/bash.exe')
+      model.selectTab(git.rowId)
+      model.edit('gitBash.bashPath', 'C:/Git/bin/bash.exe')
+      assert.equal(gitForm.project().dirty, true, 'the active tab has a draft')
+      assert.equal(msysForm.project().dirty, true, 'the inactive tab keeps its own draft while switching')
+      model.discard()
+      assert.equal(gitForm.project().dirty, false, 'discard clears the active tab')
+      assert.equal(msysForm.project().dirty, false, 'discard clears the inactive tab too')
+      model.edit('gitBash.bashPath', 'C:/Git/bin/bash.exe')
+      model.selectTab(msys.rowId)
+      model.edit('msys2Bash.bashPath', 'C:/msys64/usr/bin/bash.exe')
+      gitScope.publish({ status: 'unavailable' })
+      msysScope.publish({ status: 'unavailable' })
+      assert.equal(model.store.getSnapshot().activeId, undefined, 'no row is served')
+      model.inject().discard()
+      gitScope.publish({ status: 'ready', writable: true, revision: 2 })
+      msysScope.publish({ status: 'ready', writable: true, revision: 2 })
+      assert.equal(gitForm.project().dirty, false, 'an empty tab bar still reaches the Git draft')
+      assert.equal(msysForm.project().dirty, false, 'an empty tab bar still reaches the MSYS2 draft')
+    } finally {
+      model.dispose(); gitForm.dispose(); msysForm.dispose()
+    }
+  })
+  test('disposing the tab model stops forwarding form changes', () => {
+    const git = ROWS.find((row) => row.rowId === 'win-mb-tool-git')
+    const scope = fakeScope()
+    const form = new RowConfigForm(scope, git)
+    const model = new RowTabsModel([{ id: git.rowId, labelKey: 'tool.title.git_bash', form }])
+    try {
+      let notifications = 0
+      model.store.subscribe(() => { notifications += 1 })
+      model.edit('gitBash.bashPath', 'C:/Git/bin/bash.exe')
+      assert.ok(notifications >= 1)
+      model.dispose()
+      const seen = notifications
+      form.edit('gitBash.bashPath', 'C:/Other/bash.exe')
+      scope.publish({ revision: 2 })
+      assert.equal(notifications, seen, 'a disposed tab model ignores later form changes')
+    } finally { model.dispose(); form.dispose() }
+  })
+  await testAsync('the settings tab face forwards save and reset to the active row form', async () => {
+    const git = ROWS.find((row) => row.rowId === 'win-mb-tool-git')
+    const scope = fakeScope({
+      revision: 4,
+      value: { enableRunInBackground: true, gitBash: { sandbox: 'none' } },
+      user: { gitBash: { sandbox: 'none' } },
+    })
+    const form = new RowConfigForm(scope, git)
+    const model = new RowTabsModel([{ id: git.rowId, labelKey: 'tool.title.git_bash', form }])
+    try {
+      const face = model.inject()
+      face.resetField('gitBash.sandbox')
+      assert.equal(face.hooks.rowForm.getSnapshot().dirty, true)
+      const saving = face.save()
+      assert.equal(face.hooks.rowForm.getSnapshot().saving, true, 'save flips the form into saving synchronously')
+      await saving
+      assert.deepEqual(scope.calls, [{ ops: [{ op: 'unset', path: ['gitBash', 'sandbox'] }], revision: 4 }])
+      assert.equal(face.hooks.rowForm.getSnapshot().dirty, false)
+      face.edit('gitBash.timeoutMs', '12345')
+      await face.save()
+      assert.deepEqual(scope.calls[1].ops, [{ op: 'set', path: ['gitBash', 'timeoutMs'], value: 12345 }])
+    } finally { model.dispose(); form.dispose() }
+  })
   test('every knob resolves a partition-correct label (no leaf-only collision)', () => {
     for (const row of ROWS) {
       for (const knob of row.fields) {
