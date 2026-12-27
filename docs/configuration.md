@@ -44,11 +44,11 @@ The core row's `pwshPolicy` has three choices and is always evaluated for the cu
 
 | Value | Effect |
 | --- | --- |
-| `off` (default) | No policy prompt, schema change or guard. pwsh behaves as before. |
-| `prefer` | When another shell tool is visible in that agent's scope, one extra prompt section asks the model to prefer it over pwsh when it can do the job. The pwsh tool itself is unchanged. |
-| `hide` | When another shell tool is visible in that scope, pwsh is restricted for that agent (native and PTC tool lists see no pwsh), its standalone `tool:pwsh` prompt section is dropped for that scope, and a global guard rejects a direct pwsh call that still reaches execution. Scopes with no other shell keep pwsh; other agents are unaffected. |
+| `off` (default) | The policy stays inert: no prompt text, schema change or refusal effect. pwsh behaves as before. |
+| `prefer` | When another shell tool is visible in that agent's scope and pwsh is visible to it as well, one extra prompt section asks the model to prefer the other shell over pwsh when it can do the job. The pwsh tool itself is unchanged. |
+| `hide` | When another shell tool is visible in that scope, pwsh is restricted for that agent (native and PTC tool lists see no pwsh), the standalone `tool:pwsh` prompt section is cleared for that scope (empty text, so a Session that already admitted it is told the earlier instructions no longer apply), and a global guard rejects a direct pwsh call that still reaches execution. Scopes with no other shell keep pwsh; other agents are unaffected. |
 
-"Another shell" means a visible tool from this plugin's command tools (`git_bash`, `wsl_bash`, `msys2_bash`, `ssh_shell`), the plugin's `terminal`, or dsh's own `bash` and local `terminal_*` tools. It is a visibility fact, not a probe that a particular executable will run. In 0.4 the check asks `tools.getRegistration()`, so it still works when a PTC root makes `getAll()` list only `run_code`.
+"Another shell" means a visible tool from this plugin's command tools (`git_bash`, `wsl_bash`, `msys2_bash`, `ssh_shell`), the plugin's `terminal`, or dsh's own `bash` and local `terminal_*` tools. It is a visibility fact, not a probe that a particular executable will run. In 0.4 the check asks `tools.getRegistration()`, so it still works when a PTC root makes `getAll()` list only `run_code`. On 0.3, which has no `getRegistration()`, it uses the tools service's per-scope registration lookup (the method 0.4 renamed to `getRegistration`) when present, so a PTC root works there too; only a runtime without either lookup falls back to `getAll(scope)`, which under a PTC root sees just `run_code`.
 
 Changing the choice is live: it is read on the next prompt assembly and guard check, and agent creation/disposal, `tools/change` and settings document updates reconcile the per-agent restrictions. A newly created agent gets the current answer before its first model step. Switching back to `off` (or making the other shell unavailable) removes this plugin's restriction and prompt text.
 

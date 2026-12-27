@@ -72,7 +72,7 @@ A dialect may also contribute **extra tools** from its one executor (`extraTools
 
 ## The pwsh policy
 
-`lib/pwsh-policy.js` is the core row's scope-aware seam into dsh's own `pwsh`. It registers one conditional prompt section for `prefer`, restricts inherited `pwsh` per agent for `hide` while an alternate shell is visible (and drops the official standalone `tool:pwsh` prompt section for that assembly), and installs one global `tools.guard` fallback for a step captured before the restriction existed. It follows `agent/created`, `agent/disposed`, `tools/change` and `settings/document-updated`; on 0.4 it checks visibility with `tools.getRegistration`, so a PTC root that lists only `run_code` still counts the other shell tools. It neither registers `ctx.shell` nor replaces the base pwsh executor.
+`lib/pwsh-policy.js` is the core row's scope-aware seam into dsh's own `pwsh`. It registers one conditional prompt section for `prefer` (shown only while an alternate shell and pwsh itself are both visible), restricts inherited `pwsh` per agent for `hide` while an alternate shell is visible (and clears the official standalone `tool:pwsh` prompt section with empty text for that assembly, so a Session that already admitted its instructions withdraws them), and installs one global `tools.guard` fallback for a step captured before the restriction existed. It follows `agent/created`, `agent/disposed`, `tools/change` and `settings/document-updated`; on 0.4 it checks visibility with `tools.getRegistration`, and on 0.3 with the tools service's equivalent per-scope `registered` lookup, so a PTC root that lists only `run_code` still counts the other shell tools. It neither registers `ctx.shell` nor replaces the base pwsh executor.
 
 ## The prompt section
 

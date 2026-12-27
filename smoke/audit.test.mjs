@@ -7330,6 +7330,7 @@ console.log('\n[A] unit: sandbox private temp guard (self-heal for the sandbox p
     let mode = 'off'
     let controller
     let scope
+    let peerScope
     const tick = () => new Promise((resolve) => setImmediate(resolve))
     try {
       controller = policy.installPwshPolicy(ctx, () => mode)
@@ -7351,6 +7352,12 @@ console.log('\n[A] unit: sandbox private temp guard (self-heal for the sandbox p
       current = await ctx.systemPrompt.assemble({ scope: agent })
       assert.ok(renderPrompt(current).includes(policy.PWSH_POLICY_PREFER_TEXT), 'prefer mode injects the live preference for an agent with an alternate shell')
       assert.ok(current.sections.some((section) => section.name === 'tool:pwsh'))
+      let noPwsh = scope.ctx.get('tools').restrict({ deny: ['pwsh'] })
+      current = await ctx.systemPrompt.assemble({ scope: agent })
+      assert.ok(!renderPrompt(current).includes(policy.PWSH_POLICY_PREFER_TEXT), 'prefer mode stays silent when pwsh itself is not visible to the scope')
+      noPwsh()
+      current = await ctx.systemPrompt.assemble({ scope: agent })
+      assert.ok(renderPrompt(current).includes(policy.PWSH_POLICY_PREFER_TEXT), 'and the preference returns once pwsh is visible again')
       let onlyAlt = scope.ctx.get('tools').restrict({ deny: ['git_bash'] })
       controller.reconcile()
       current = await ctx.systemPrompt.assemble({ scope: agent })
@@ -7366,8 +7373,20 @@ console.log('\n[A] unit: sandbox private temp guard (self-heal for the sandbox p
       assert.ok(!names().includes('pwsh'), 'hide removes pwsh from the model-facing definitions for this agent')
       assert.ok(names().includes('git_bash'))
       assert.ok(ctx.tools.getAll().some((tool) => tool.name === 'pwsh'), 'other scopes keep their pwsh definition')
+      const peer = { id: 'pwsh-policy-peer', session: { id: 'pwsh-policy-peer-session' }, ctx: null }
+      peerScope = createScope(ctx, peer)
+      peer.ctx = peerScope.ctx
+      const peerOnlyPwsh = peerScope.ctx.get('tools').restrict({ deny: ['git_bash'] })
+      ctx.emit('agent/created', { agent: peer, source: 'audit' })
+      await tick()
+      assert.ok(ctx.tools.getAll(peer).some((tool) => tool.name === 'pwsh'), 'a peer scope with no alternate shell keeps pwsh in hide mode')
+      assert.ok(!names().includes('pwsh'), 'and the peer does not change the restricted agent')
+      peerOnlyPwsh()
+      await peerScope.dispose()
+      peerScope = undefined
       current = await ctx.systemPrompt.assemble({ scope: agent })
-      assert.ok(!current.sections.some((section) => section.name === 'tool:pwsh'), 'hide also drops pwsh standalone prompt guidance for this scope')
+      const clearedPwsh = current.sections.find((section) => section.name === 'tool:pwsh')
+      assert.ok(clearedPwsh !== undefined && clearedPwsh.text === '', 'hide clears pwsh standalone prompt guidance for this scope without omitting the section')
       assert.ok(!renderPrompt(current).includes(policy.PWSH_POLICY_PREFER_TEXT))
       const denied = await callTool(ctx, 'pwsh', { description: 'try pwsh while another shell is visible', command: 'Write-Output pwsh-policy-should-not-run' }, { agent })
       assert.equal(denied.isError, true, 'a direct pwsh call is refused while hidden')
@@ -7394,7 +7413,120 @@ console.log('\n[A] unit: sandbox private temp guard (self-heal for the sandbox p
       ctx.emit('settings/document-updated', 'win-mb-plugin', 3)
       await tick()
       assert.ok(names().includes('pwsh'), 'switching the setting off restores the agent definition')
+      mode = 'hide'
+      ctx.emit('settings/document-updated', 'win-mb-plugin', 4)
+      await tick()
+      assert.ok(!names().includes('pwsh'), 'the live setting applies again before disposal')
+      controller.dispose()
+      assert.ok(names().includes('pwsh'), 'disposing the controller releases its pwsh restriction')
+      current = await ctx.systemPrompt.assemble({ scope: agent })
+      assert.ok(!current.sections.some((section) => section.name === policy.PWSH_POLICY_SECTION_NAME), 'disposing the controller also removes its prompt section')
     } finally {
+      controller?.dispose?.()
+      await peerScope?.dispose?.()
+      await scope?.dispose?.()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  await testAsync('pwsh policy hide withdraws a tool:pwsh section already admitted to a Session', async () => {
+    const policy = await import(libUrl('pwsh-policy.js'))
+    const { createScope } = await import('@deepseek-ai/dsh-scope')
+    const { Session } = await import('@deepseek-ai/dsh-session-store')
+    const { renderPrompt } = await import('@deepseek-ai/dsh-system-prompt')
+    const rows = "\n- id: win-mb-tool-git\n  name: 'dsh-win-multi-bash/tool-git-bash'\n  config:\n    gitBash:\n      bashPath: '" + GIT_BASH + "'\n- id: tool-pwsh\n  name: '@deepseek-ai/dsh-tool-pwsh'\n"
+    const ctx = await bootFixture(rows, 'fixture.pwsh-policy-admission.yml')
+    let mode = 'off'
+    let controller
+    let scope
+    const tick = () => new Promise((resolve) => setImmediate(resolve))
+    const guidance = 'Non-zero exits are reported as `[exit code: N]`'
+    try {
+      controller = policy.installPwshPolicy(ctx, () => mode)
+      const agent = { id: 'pwsh-policy-admission-agent', session: { id: 'pwsh-policy-admission-session' }, ctx: null }
+      scope = createScope(ctx, agent)
+      agent.ctx = scope.ctx
+      ctx.emit('agent/created', { agent, source: 'audit' })
+      await tick()
+      const data = await ctx.sessionData.create('pwsh-policy-admission-log', { cwd: process.cwd() })
+      const session = Session.fromData(data, { mode: 'create' })
+      const commit = (assembly) => {
+        for (const update of assembly.systemUpdates(false)) {
+          session.append('system/message', { turn: 0, step: 0, message: update.message }, update.intent)
+        }
+      }
+      let admitted = await ctx.systemPrompt.assemble({ scope: agent, session })
+      commit(admitted)
+      assert.ok(renderPrompt(admitted).includes(guidance), 'precondition: off mode admits the pwsh guidance into the Session')
+      mode = 'hide'
+      ctx.emit('settings/document-updated', 'win-mb-plugin', 1)
+      await tick()
+      admitted = await ctx.systemPrompt.assemble({ scope: agent, session })
+      const hidden = admitted.sections.find((section) => section.name === 'tool:pwsh')
+      assert.ok(hidden !== undefined && hidden.text === '', 'hide clears the tool:pwsh section with empty text instead of omitting it')
+      const updates = admitted.systemUpdates(false)
+      assert.equal(updates.length, 1, 'one system update withdraws the admitted guidance')
+      const notice = updates[0].message.content.filter((block) => block.type === 'text').map((block) => block.text).join('\n')
+      assert.match(notice, /The earlier instructions from tool:pwsh no longer apply\./, 'the update tells the model the earlier pwsh instructions no longer apply')
+      commit(admitted)
+      admitted = await ctx.systemPrompt.assemble({ scope: agent, session })
+      assert.equal(admitted.systemUpdates(false).length, 0, 'the withdrawn guidance stays withdrawn on later assemblies')
+      assert.ok(!renderPrompt(admitted).includes(guidance), 'later assemblies no longer render the pwsh guidance')
+    } finally {
+      controller?.dispose?.()
+      await scope?.dispose?.()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  await testAsync('pwsh policy resolves registrations through a PTC-style root', async () => {
+    const policy = await import(libUrl('pwsh-policy.js'))
+    const { createScope } = await import('@deepseek-ai/dsh-scope')
+    const { renderPrompt } = await import('@deepseek-ai/dsh-system-prompt')
+    const rows = "\n- id: win-mb-tool-git\n  name: 'dsh-win-multi-bash/tool-git-bash'\n  config:\n    gitBash:\n      bashPath: '" + GIT_BASH + "'\n- id: tool-pwsh\n  name: '@deepseek-ai/dsh-tool-pwsh'\n"
+    const ctx = await bootFixture(rows, 'fixture.pwsh-policy-ptc.yml')
+    let mode = 'off'
+    let controller
+    let scope
+    let unsetRoot
+    const tick = () => new Promise((resolve) => setImmediate(resolve))
+    try {
+      controller = policy.installPwshPolicy(ctx, () => mode)
+      const agent = { id: 'pwsh-policy-ptc-agent', session: { id: 'pwsh-policy-ptc-session' }, ctx: null }
+      scope = createScope(ctx, agent)
+      agent.ctx = scope.ctx
+      const runCode = { name: 'run_code', description: 'PTC program entry', parameters: {}, execute: async () => ({ isError: false, content: [] }) }
+      const ptcRoot = {
+        include: () => () => {},
+        get: (name) => name === 'run_code' ? runCode : undefined,
+        getAll: () => [runCode],
+      }
+      unsetRoot = scope.ctx.get('tools').setRoot(ptcRoot)
+      ctx.emit('agent/created', { agent, source: 'audit' })
+      await tick()
+      assert.deepEqual(ctx.tools.getAll(agent).map((tool) => tool.name), ['run_code'], 'the PTC-style root lists only run_code, like a real PTC root')
+      assert.ok(policy.hasVisibleTool(ctx.tools, agent, 'git_bash'), 'the registration lookup still sees git_bash under a PTC-style root')
+      assert.ok(policy.hasVisibleTool(ctx.tools, agent, 'pwsh'), 'and sees pwsh')
+      assert.ok(policy.otherShellAvailable(ctx.tools, agent), 'so an alternate shell counts as visible')
+      mode = 'prefer'
+      ctx.emit('settings/document-updated', 'win-mb-plugin', 1)
+      await tick()
+      let current = await ctx.systemPrompt.assemble({ scope: agent })
+      assert.ok(renderPrompt(current).includes(policy.PWSH_POLICY_PREFER_TEXT), 'prefer applies under a PTC-style root')
+      mode = 'hide'
+      ctx.emit('settings/document-updated', 'win-mb-plugin', 2)
+      await tick()
+      const lookup = typeof ctx.tools.getRegistration === 'function'
+        ? (name, viewer) => ctx.tools.getRegistration(name, viewer)
+        : (name, viewer) => ctx.tools.registered(name, viewer)
+      assert.equal(lookup('git_bash', agent) === undefined, false, 'the lookup still sees the alternate shell')
+      assert.equal(lookup('pwsh', agent), undefined, 'hide restricts pwsh for the agent even under a PTC-style root')
+      mode = 'off'
+      ctx.emit('settings/document-updated', 'win-mb-plugin', 3)
+      await tick()
+      assert.notEqual(lookup('pwsh', agent), undefined, 'switching off restores pwsh under the PTC-style root')
+    } finally {
+      try { unsetRoot?.() } catch { /* the scope below releases it too */ }
       controller?.dispose?.()
       await scope?.dispose?.()
       await ctx.fiber.dispose()

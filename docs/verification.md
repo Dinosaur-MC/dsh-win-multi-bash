@@ -20,7 +20,7 @@ On the pinned dsh 0.3.0-rc.1 runtime, the driver passes on both the default and 
 
 ### Pwsh policy verification (2026-12-28)
 
-For the `pwshPolicy` addition, the pinned dsh 0.3.0-rc.1 runtime and the separate checkout resolving to dsh **0.4.0-alpha.1** both pass the driver on the default and pinned fixtures and the full audit reports **738 passed, 0 failed, 2 skipped**. The same changed files were copied byte-for-byte into the 0.4 checkout; CI remains pinned to 0.3.0-rc.1.
+For the `pwshPolicy` addition, the pinned dsh 0.3.0-rc.1 runtime and the separate checkout resolving to dsh **0.4.0-alpha.1** both pass the driver on the default and pinned fixtures and the full audit reports **740 passed, 0 failed, 2 skipped**. The same changed files were copied byte-for-byte into the 0.4 checkout; CI remains pinned to 0.3.0-rc.1. The count includes the review regressions: `hide` clears an already admitted `tool:pwsh` section so its Session receives the withdrawal notice, `prefer` stays silent when pwsh itself is hidden, per-scope isolation and controller disposal release the restriction, and a PTC-style root still resolves registrations on both runtimes.
 
 ## `pnpm test` — the driver (a verdict)
 
