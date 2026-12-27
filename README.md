@@ -69,7 +69,7 @@ A hard dependency would instead make pnpm refuse the whole install with `ERR_PNP
 - **`ssh_scp`**: transfers on the same row — `action`, `localPath` (inside the workspace unless `danger-full-access`), `remotePath` (POSIX, Windows drive or UNC), `recursive`, `timeoutMs` (default 5 min). Foreground only; results are values with `sandbox` facts, and failures name the phase and alias.
 - **`ssh_hosts`**: read-only inventory — `query`, `approval`, `defaultOnly`; sanitized facts, never credentials; no connection, no approval.
 - **`terminal`**: `open`, `send` with `submit: true`, `read`, then `close`. The working directory, exported variables and aliases survive between calls. Sessions are process-local, capped, idle-reclaimed and **not** jobs.
-- Every row has a **Configure** page; changes are live unless a knob shapes the tool schema.
+- Edit each row in **Plugins** or **Settings → Win multi bash**; changes are live unless they shape the schema.
 
 ## Design at a glance
 
@@ -88,7 +88,7 @@ A hard dependency would instead make pnpm refuse the whole install with `ERR_PNP
 | [Sandbox behavior](https://github.com/Dinosaur-MC/dsh-win-multi-bash/blob/main/docs/sandbox.md) | Per-backend capabilities, Windows caveats, bwrap, self-heal, SSH's remote scope |
 | [Terminal sessions](https://github.com/Dinosaur-MC/dsh-win-multi-bash/blob/main/docs/terminal.md) | PTY lifecycle, signals, limits, measured defaults |
 | [Conversation rows](https://github.com/Dinosaur-MC/dsh-win-multi-bash/blob/main/docs/conversation-rows.md) | How a call becomes the platform shell card |
-| [Configuration](https://github.com/Dinosaur-MC/dsh-win-multi-bash/blob/main/docs/configuration.md) | The Plugins page, the SSH hosts and transfers, live semantics, staged saves |
+| [Configuration](https://github.com/Dinosaur-MC/dsh-win-multi-bash/blob/main/docs/configuration.md) | Settings tabs, Plugins, SSH, live semantics, saves |
 | [Verification](https://github.com/Dinosaur-MC/dsh-win-multi-bash/blob/main/docs/verification.md) | Dev runtime, both test entries, the live SSH round trip |
 | [Troubleshooting](https://github.com/Dinosaur-MC/dsh-win-multi-bash/blob/main/docs/troubleshooting.md) | Symptom → fix |
 

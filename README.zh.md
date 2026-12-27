@@ -69,7 +69,7 @@ dsh plugin --profile web add ssh2
 - **`ssh_scp`**：同一行做传输——`action`（`upload`/`download`）、`localPath`（除非 `danger-full-access` 否则须在工作区内，词法校验）、`remotePath`（POSIX `/...`、Windows 盘符 `C:\...`/`C:/...` 归一为 `/C:/...`，或 UNC）、`recursive`、`timeoutMs`（默认 5 分钟）。仅前台；结果是带 `sandbox` 事实的值，失败带 phase 与别名。
 - **`ssh_hosts`**：只读主机清单——`query`、`approval`（`session`/`trusted`）、`defaultOnly`；返回 `hasStartupCommand`/`hasShellTemplate` 等净化事实，绝不返回凭据。不连接、不审批；空注册表是成功的空列表。
 - **`terminal`**：`open` 开会话，`send`（`submit: true`）发命令，`read` 读回复，`close` 结束。工作目录、导出的变量与别名会跨调用保留。会话是进程内的、有上限、空闲会被回收，且**不是**后台任务。
-- 每行在插件页都有**配置**入口；除非旋钮决定工具 schema，改动即时生效。
+- 每行可在**插件页**或**设置 → Win multi bash** 的 Tab 中编辑；除非旋钮决定工具 schema，改动即时生效。
 
 ## 设计概览
 
@@ -89,7 +89,7 @@ dsh plugin --profile web add ssh2
 | [沙箱行为](https://github.com/Dinosaur-MC/dsh-win-multi-bash/blob/main/docs/sandbox.md) | 各后端能力、Windows 限制、bwrap、自愈、SSH 的远端作用域 |
 | [终端会话](https://github.com/Dinosaur-MC/dsh-win-multi-bash/blob/main/docs/terminal.md) | PTY 生命周期、信号、上限、实测默认值 |
 | [会话行](https://github.com/Dinosaur-MC/dsh-win-multi-bash/blob/main/docs/conversation-rows.md) | 一次调用如何变成平台的 shell 卡 |
-| [配置](https://github.com/Dinosaur-MC/dsh-win-multi-bash/blob/main/docs/configuration.md) | 插件页、SSH 主机与传输、live 语义、分阶段保存 |
+| [配置](https://github.com/Dinosaur-MC/dsh-win-multi-bash/blob/main/docs/configuration.md) | 设置 Tab、插件页、SSH、live 语义、保存 |
 | [验证](https://github.com/Dinosaur-MC/dsh-win-multi-bash/blob/main/docs/verification.md) | 开发运行时、两个测试入口、可选的 live SSH 往返 |
 | [故障排查](https://github.com/Dinosaur-MC/dsh-win-multi-bash/blob/main/docs/troubleshooting.md) | 症状 → 修复 |
 

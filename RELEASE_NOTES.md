@@ -1,3 +1,19 @@
+# dsh-win-multi-bash v0.10.1
+
+## New
+
+- **`pwshPolicy` — a live three-state policy for pwsh.** On the core row, `off` (default) leaves pwsh untouched; `prefer` asks the model to prefer another available shell; `hide` hides and refuses pwsh while another shell is available. The policy applies per agent, updates live, and never takes over `ctx.shell`; the base `pwsh` tool stays registered.
+- **Settings → Win multi bash.** A segmented tab page holding the core row and every loaded tool row. Unloaded rows have no tab; the core row is the default; each tab keeps its own unsaved draft, and leaving the page discards drafts on all tabs. The Plugins-page Configure cards remain and share the same forms.
+
+## Improvements
+
+- **Row configuration is easier to scan.** Commonly used options come first, and rare options sit in a native, closed-by-default **Advanced options** disclosure (executable paths, sandbox checks/probes, output/spill limits, Terminal output settings). The core row keeps its three options visible. Every Host-served field is still present, and both Settings and the Plugins cards use the same layout.
+
+## Compatibility
+
+- No migration needed. `pwshPolicy` is optional and defaults to `off`; tool names, parameters, results and the declared dsh/Node ranges are unchanged.
+- Verified on dsh 0.3.0-rc.1 and 0.4.0-alpha.1: audit **746 passed, 0 failed, 2 skipped** on both; the driver passes on both default and pinned fixtures (`git_bash`, `wsl_bash`, `pwsh`).
+
 # dsh-win-multi-bash v0.10.0
 
 ## New

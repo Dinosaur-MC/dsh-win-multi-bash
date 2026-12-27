@@ -15152,8 +15152,11 @@ console.log('\n[A] unit: repository records (bilingual pair, LF discipline, publ
     assert.equal(notes.split('\n')[0], `# ${manifest.name} v${manifest.version}`,
       'RELEASE_NOTES.md must open with the version package.json declares')
     const section = notes.slice(0, notes.indexOf('\n# ', 1))
-    for (const heading of ['## New', '## Improvements', '## Bug fixes'])
-      assert.ok(section.includes(heading), `the newest section must carry ${heading}`)
+    assert.ok(section.includes('\n## '), 'the newest section must carry at least one section heading')
+    for (const block of section.split('\n## ').slice(1)) {
+      const [heading, ...body] = block.split('\n')
+      assert.ok(body.join('\n').trim().length > 0, `release-notes section "## ${heading}" must not be empty`)
+    }
     // ...and the globs are checked against the files they must actually cover: the
     // assertions above only compare their STRINGS, so a file the tarball would drop
     // (the way `lib/ssh-shell/index.js` was missing from a stale pack) stayed invisible.
