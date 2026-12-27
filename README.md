@@ -13,7 +13,7 @@ English | [中文](README.zh.md)
 
 A Windows multi-bash plugin for DeepSeek Harness. **`git_bash`** (Git for Windows / MSYS) is on by default. **`wsl_bash`** (WSL), **`msys2_bash`** (MSYS2 UCRT64), **`ssh_shell`** (pooled SSH channels, key-only, many hosts) and **`ssh_scp`** (SFTP transfer on the same row) are opt-in. **`terminal`** keeps a real PTY session between calls.
 
-Every dialect owns its own executor, and **no tool registers `ctx.shell`**: that seat stays with the base bundle pwsh, so pwsh behaves exactly as it does without this plugin.
+Every dialect owns its executor; **no tool registers `ctx.shell`**, so the base bundle keeps pwsh. `pwshPolicy` defaults to `off`; it can prefer other shells, or hide and refuse pwsh while another shell is available.
 
 ## Tools
 
@@ -26,7 +26,7 @@ Every dialect owns its own executor, and **no tool registers `ctx.shell`**: that
 | `ssh_scp` | Remote (SSH) | **Opt-in with `ssh_shell`**; SFTP transfer on the same pool; foreground only |
 | `ssh_hosts` | Remote (SSH) | **Opt-in with `ssh_shell`**; read-only host inventory, no connection |
 | `terminal` | `git_bash` / `wsl_bash` / `msys2_bash` | Local PTY sessions: `open` / `send` / `read` / `signal` / `close` / `list` |
-| `pwsh` | dsh's own | Untouched; served by the base bundle's `pwsh-sandbox` row |
+| `pwsh` | dsh's own | Base `pwsh-sandbox` row; `pwshPolicy` can prefer or hide it |
 
 Only `git_bash` and `terminal` ship on. `git_bash` often runs unconfined — see [Sandbox behavior](https://github.com/Dinosaur-MC/dsh-win-multi-bash/blob/main/docs/sandbox.md).
 
@@ -34,7 +34,7 @@ Only `git_bash` and `terminal` ship on. `git_bash` often runs unconfined — see
 
 - dsh `0.3.x`/`0.4.x`, including prereleases (the `engines.dsh` window).
 - Windows, and a dsh deployment that provides the published `@deepseek-ai` base packages.
-- Git Bash and/or WSL and/or MSYS2 only for the backends you enable; a missing backend never affects pwsh.
+- Enable Git Bash, WSL and MSYS2 backends as needed; a missing backend leaves pwsh untouched by default.
 - `wsl_bash` bwrap: optional peer `@deepseek-ai/dsh-util-bwrap` (dsh 0.3/0.4; WSL bwrap now lives there).
 - For `ssh_shell` / `ssh_scp`: the `ssh2` transport (an optional peer — see [The SSH transport](#the-ssh-transport-ssh2)) and a host registry under `sshShell.hosts`.
 - Node `^24.22.3 || >=26.13.1` (dsh 0.3/0.4), and `pnpm` for installation.
@@ -49,7 +49,7 @@ dsh plugin --profile web add github:@Dinosaur-MC/dsh-win-multi-bash # GitHub sou
 dsh plugin --profile web remove dsh-win-multi-bash                 # remove
 ```
 
-The bundle layer is assembled at boot, so **restart `dsh web`** for a change to take effect. Do not also hand-write the same rows into the profile patch: the loader rejects duplicate entry ids.
+The bundle layer assembles at boot, so **restart `dsh web`** after a change. Never hand-write the same rows in the profile patch: duplicate entry ids are rejected.
 
 ### The SSH transport (`ssh2`)
 
@@ -103,7 +103,7 @@ pnpm run test:audit     # the full audit suite
 DSH_AUDIT_SSH_HOST=me node smoke/prepare.mjs audit   # optional live SSH
 ```
 
-Both entries are development tools: the published tarball ships no `smoke/`. `pnpm test` fails on a missing tool, a wrong description, a lost `ctx.shell` seat or a failed command; the audit counts its skips.
+Both entries are development tools: the published tarball ships no `smoke/`. `pnpm test` fails on a missing tool, wrong description, lost `ctx.shell` seat or failed command; the audit counts skips.
 
 ## Layout
 

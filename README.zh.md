@@ -13,7 +13,7 @@
 
 DeepSeek Harness 的 Windows 多 bash 插件。**`git_bash`**（Git for Windows / MSYS）默认开启；**`wsl_bash`**（WSL）、**`msys2_bash`**（MSYS2 UCRT64）、**`ssh_shell`**（池化 SSH 通道、仅密钥、多主机）与 **`ssh_scp`**（同一行上的 SFTP 传输）按需开启。**`terminal`** 在调用之间保留一个真正的 PTY 会话。
 
-每个方言持有自己的执行器，且**没有任何工具注册 `ctx.shell`**——该席位始终归基座自带的 pwsh，因此 pwsh 的行为与未装本插件时完全一致。
+每个方言持有自己的执行器，且**没有任何工具注册 `ctx.shell`**，该席位仍归基座自带的 pwsh。核心行的 `pwshPolicy` 默认 `off`；它可以在有其他 shell 可用时提示优先使用其他 shell，或隐藏并拒绝 pwsh。
 
 ## 工具
 
@@ -26,7 +26,7 @@ DeepSeek Harness 的 Windows 多 bash 插件。**`git_bash`**（Git for Windows 
 | `ssh_scp` | 远端（SSH） | **随 `ssh_shell` 按需开启**；同一执行器与池化连接上的 SFTP 文件/目录传输；仅前台 |
 | `ssh_hosts` | 远端（SSH） | **随 `ssh_shell` 按需开启**；只读的净化主机清单；不连接、不审批 |
 | `terminal` | 本地后端：`git_bash`、`wsl_bash`、`msys2_bash` | 持久本地 PTY 会话：`open` / `send` / `read` / `signal` / `close` / `list` |
-| `pwsh` | dsh 自带 | 不受影响；由基座的 `pwsh-sandbox` 行提供 |
+| `pwsh` | dsh 自带 | 基座的 `pwsh-sandbox` 行提供；`pwshPolicy` 可提示优先其他 shell 或隐藏它 |
 
 只有 `git_bash` 与 `terminal` 默认开启；另外三行按需开启。`git_bash` 常以未包裹方式运行——详见[沙箱行为](https://github.com/Dinosaur-MC/dsh-win-multi-bash/blob/main/docs/sandbox.md)。
 
@@ -34,7 +34,7 @@ DeepSeek Harness 的 Windows 多 bash 插件。**`git_bash`**（Git for Windows 
 
 - dsh `0.3.x`/`0.4.x`（含预发布版，`engines.dsh` 窗口）。
 - Windows，以及一个提供已发布 `@deepseek-ai` 基础包的 dsh 部署。
-- Git Bash / WSL / MSYS2 只在启用对应后端时需要；缺后端不会影响 pwsh。
+- 按需启用 Git Bash / WSL / MSYS2 后端；缺失后端时默认不改变 pwsh。
 - `wsl_bash` 的 bwrap：可选 peer `@deepseek-ai/dsh-util-bwrap`（0.3/0.4 部署提供；WSL bwrap 已外置到该包）。
 - `ssh_shell` / `ssh_scp` 需要 `ssh2` 传输层（可选 peer，见下文「SSH 传输层」）与 `sshShell.hosts` 下主机的仅密钥访问，主机密钥须在 `known_hosts` 中。
 - Node `^24.22.3 || >=26.13.1`（dsh 0.3/0.4 的运行时要求），安装需要 `pnpm`。
@@ -49,7 +49,7 @@ dsh plugin --profile web add github:@Dinosaur-MC/dsh-win-multi-bash # GitHub 源
 dsh plugin --profile web remove dsh-win-multi-bash                 # 卸载
 ```
 
-需要 `pnpm`。bundle 层在启动时组装，改动后请**重启 `dsh web`**。不要把手写的相同行再写进 profile 的 `cordis.patch.yml`：loader 会拒绝重复的 entry id。
+需要 `pnpm`。bundle 层在启动时组装，改动后请**重启 `dsh web`**。不要把相同行再写进 profile patch：重复的 entry id 会被拒绝。
 
 ### SSH 传输层（`ssh2`）
 
@@ -104,7 +104,7 @@ pnpm run test:audit     # 完整审计套件
 DSH_AUDIT_SSH_HOST=me node smoke/prepare.mjs audit   # 可选：live SSH 往返
 ```
 
-两个入口都是开发工具：发布 tarball 不包含 `smoke/`。`pnpm test` 在工具缺失、描述错误、`ctx.shell` 席位丢失或任一命令失败时退出非零；审计会声明并统计 skip。
+两个入口都是开发工具：发布 tarball 不包含 `smoke/`。`pnpm test` 在工具缺失、描述错误、`ctx.shell` 席位丢失或命令失败时退出非零；审计会统计 skip。
 
 ## 文件布局
 

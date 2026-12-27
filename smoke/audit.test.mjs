@@ -1970,6 +1970,7 @@ async function callTool(ctx, name, args, options = {}) {
   const signal = options.signal ?? new AbortController().signal
   const batch = await ctx.tools.execute({
     signal,
+    ...(options.agent === undefined ? {} : { agent: options.agent }),
     calls: [{ type: 'tool-call', id: callId, name, arguments: JSON.stringify(args) }],
   })
   const settled = batch.results.find((r) => r.callId === callId)
@@ -7308,6 +7309,132 @@ console.log('\n[A] unit: sandbox private temp guard (self-heal for the sandbox p
     assert.ok(!client.includes('ctx.slots.inject("settings.section"'), 'the Settings panel must not carry a second copy')
   })
 
+  await testAsync('pwsh policy exposes three volatile modes and defaults to off', async () => {
+    const policy = await import(libUrl('pwsh-policy.js'))
+    assert.deepEqual([...policy.PWSH_POLICY_VALUES], ['off', 'prefer', 'hide'])
+    assert.equal(policy.PWSH_POLICY_DEFAULT, 'off')
+    const empty = packageRow.Config({})
+    assert.equal(empty.pwshPolicy.get(), 'off', 'the default leaves pwsh untouched')
+    for (const mode of policy.PWSH_POLICY_VALUES) {
+      assert.equal(packageRow.Config({ pwshPolicy: mode }).pwshPolicy.get(), mode)
+    }
+    assert.throws(() => packageRow.Config({ pwshPolicy: 'bogus' }), 'unknown modes must not pass config validation')
+  })
+
+  await testAsync('pwsh policy follows the visible alternate shells and live setting changes per scope', async () => {
+    const policy = await import(libUrl('pwsh-policy.js'))
+    const { createScope } = await import('@deepseek-ai/dsh-scope')
+    const { renderPrompt } = await import('@deepseek-ai/dsh-system-prompt')
+    const rows = "\n- id: win-mb-tool-git\n  name: 'dsh-win-multi-bash/tool-git-bash'\n  config:\n    gitBash:\n      bashPath: '" + GIT_BASH + "'\n- id: tool-pwsh\n  name: '@deepseek-ai/dsh-tool-pwsh'\n"
+    const ctx = await bootFixture(rows, 'fixture.pwsh-policy.yml')
+    let mode = 'off'
+    let controller
+    let scope
+    const tick = () => new Promise((resolve) => setImmediate(resolve))
+    try {
+      controller = policy.installPwshPolicy(ctx, () => mode)
+      const agent = { id: 'pwsh-policy-agent', session: { id: 'pwsh-policy-session' }, ctx: null }
+      scope = createScope(ctx, agent)
+      agent.ctx = scope.ctx
+      ctx.emit('agent/created', { agent, source: 'audit' })
+      await tick()
+      const names = () => ctx.tools.getAll(agent).map((tool) => tool.name)
+      assert.ok(names().includes('git_bash'), 'the fixture has an alternate shell')
+      assert.ok(names().includes('pwsh'))
+      assert.ok(ctx.tools.getAll().some((tool) => tool.name === 'pwsh'), 'unscoped tool list is unchanged in off mode')
+      let current = await ctx.systemPrompt.assemble({ scope: agent })
+      assert.ok(current.sections.some((section) => section.name === 'tool:pwsh'), 'pwsh prompt is present in off mode')
+      assert.ok(!renderPrompt(current).includes(policy.PWSH_POLICY_PREFER_TEXT))
+      mode = 'prefer'
+      ctx.emit('settings/document-updated', 'win-mb-plugin', 1)
+      await tick()
+      current = await ctx.systemPrompt.assemble({ scope: agent })
+      assert.ok(renderPrompt(current).includes(policy.PWSH_POLICY_PREFER_TEXT), 'prefer mode injects the live preference for an agent with an alternate shell')
+      assert.ok(current.sections.some((section) => section.name === 'tool:pwsh'))
+      let onlyAlt = scope.ctx.get('tools').restrict({ deny: ['git_bash'] })
+      controller.reconcile()
+      current = await ctx.systemPrompt.assemble({ scope: agent })
+      assert.ok(!renderPrompt(current).includes(policy.PWSH_POLICY_PREFER_TEXT), 'without another visible shell the preference disappears')
+      assert.ok(current.sections.some((section) => section.name === 'tool:pwsh'))
+      onlyAlt()
+      controller.reconcile()
+      current = await ctx.systemPrompt.assemble({ scope: agent })
+      assert.ok(renderPrompt(current).includes(policy.PWSH_POLICY_PREFER_TEXT), 'and returns when an alternate shell is visible again')
+      mode = 'hide'
+      ctx.emit('settings/document-updated', 'win-mb-plugin', 2)
+      await tick()
+      assert.ok(!names().includes('pwsh'), 'hide removes pwsh from the model-facing definitions for this agent')
+      assert.ok(names().includes('git_bash'))
+      assert.ok(ctx.tools.getAll().some((tool) => tool.name === 'pwsh'), 'other scopes keep their pwsh definition')
+      current = await ctx.systemPrompt.assemble({ scope: agent })
+      assert.ok(!current.sections.some((section) => section.name === 'tool:pwsh'), 'hide also drops pwsh standalone prompt guidance for this scope')
+      assert.ok(!renderPrompt(current).includes(policy.PWSH_POLICY_PREFER_TEXT))
+      const denied = await callTool(ctx, 'pwsh', { description: 'try pwsh while another shell is visible', command: 'Write-Output pwsh-policy-should-not-run' }, { agent })
+      assert.equal(denied.isError, true, 'a direct pwsh call is refused while hidden')
+      const deniedText = (denied.content ?? []).filter((block) => block.type === 'text').map((block) => block.text).join('')
+      assert.match(deniedText, /pwsh/i)
+      assert.ok(!deniedText.includes('pwsh-policy-should-not-run'), 'the refused call did not execute the command')
+      onlyAlt = scope.ctx.get('tools').restrict({ deny: ['git_bash'] })
+      controller.reconcile()
+      assert.ok(names().includes('pwsh'), 'hide mode leaves pwsh alone when no alternate shell is visible')
+      current = await ctx.systemPrompt.assemble({ scope: agent })
+      assert.ok(current.sections.some((section) => section.name === 'tool:pwsh'))
+      onlyAlt()
+      controller.reconcile()
+      assert.ok(!names().includes('pwsh'), 'restoring the alternate shell hides pwsh again')
+      const lurker = { id: 'pwsh-policy-unreconciled', session: { id: 'pwsh-policy-unreconciled-session' }, ctx: null }
+      const lurkerScope = createScope(ctx, lurker)
+      lurker.ctx = lurkerScope.ctx
+      assert.ok(ctx.tools.getAll(lurker).some((tool) => tool.name === 'pwsh'), 'guard test: this agent was never reconciled, so its schema still has pwsh')
+      const guarded = await callTool(ctx, 'pwsh', { description: 'bypass the schema filter', command: 'Write-Output guard-must-refuse' }, { agent: lurker })
+      assert.equal(guarded.isError, true, 'the global guard refuses an unreconciled agent')
+      assert.match((guarded.content ?? []).filter((block) => block.type === 'text').map((block) => block.text).join(''), /pwsh/i)
+      await lurkerScope.dispose()
+      mode = 'off'
+      ctx.emit('settings/document-updated', 'win-mb-plugin', 3)
+      await tick()
+      assert.ok(names().includes('pwsh'), 'switching the setting off restores the agent definition')
+    } finally {
+      controller?.dispose?.()
+      await scope?.dispose?.()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  await testAsync('the shipped core row applies pwshPolicy: hide to a real agent scope', async () => {
+    const { createScope } = await import('@deepseek-ai/dsh-scope')
+    const rows = [
+      '',
+      '- id: win-mb-plugin',
+      '  name: dsh-win-multi-bash',
+      '  config:',
+      '    pwshPolicy: hide',
+      '- id: win-mb-tool-git',
+      '  name: dsh-win-multi-bash/tool-git-bash',
+      '  config:',
+      '    gitBash:',
+      "      bashPath: '" + GIT_BASH + "'",
+      '- id: tool-pwsh',
+      "  name: '@deepseek-ai/dsh-tool-pwsh'",
+      '',
+    ].join('\n')
+    const ctx = await bootFixture(rows, 'fixture.pwsh-policy-core.yml')
+    let scope
+    try {
+      const agent = { id: 'pwsh-policy-core-agent', session: { id: 'pwsh-policy-core-session' }, ctx: null }
+      scope = createScope(ctx, agent)
+      agent.ctx = scope.ctx
+      ctx.emit('agent/created', { agent, source: 'audit' })
+      await new Promise((resolve) => setImmediate(resolve))
+      assert.ok(ctx.tools.getAll().some((tool) => tool.name === 'pwsh'), 'the unscoped root stays untouched')
+      assert.ok(!ctx.tools.getAll(agent).some((tool) => tool.name === 'pwsh'), 'the core row config hides pwsh in the agent scope')
+      assert.ok(ctx.tools.getAll(agent).some((tool) => tool.name === 'git_bash'), 'the alternate shell stays visible')
+    } finally {
+      await scope?.dispose?.()
+      await ctx.fiber.dispose()
+    }
+  })
+
   await testAsync("startSandboxTempWatch(): the row switch off means no repair at all", async () => {
     const root = scratchRoot()
     const victim = join(root, 'dsh-Ab12Cd')
@@ -10179,9 +10306,22 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
       assert.deepEqual(row.fields.map((knob) => knob.path.join('.')), expected,
         rowId + ': the page must list exactly the knobs the Host serves (minus local-only ones on a remote row), in schema order')
     }
-    // The core row's two switches are the same contract — they are what the bundle card edits.
+    // The core row's switches are the same contract — they are what the bundle card edits.
     const { CORE_ROW } = internals
     assert.deepEqual(CORE_ROW.fields.map((knob) => knob.path.join('.')), volatilePaths(packageRow.Config))
+  })
+
+  test('the core pwsh policy is a labelled three-choice enum in both languages', () => {
+    const knob = internals.CORE_ROW.fields.find((candidate) => candidate.path.join('.') === 'pwshPolicy')
+    assert.ok(knob !== undefined, 'the core card must offer pwshPolicy')
+    assert.equal(knob.kind, 'enum')
+    assert.deepEqual(knob.options, ['off', 'prefer', 'hide'])
+    for (const [language, dict] of [['en', internals.en], ['zh', internals.zh]]) {
+      for (const key of ['pwshPolicy.label', 'pwshPolicy.hint', 'option.off', 'option.prefer', 'option.hide']) {
+        assert.equal(typeof dict[key], 'string', `${language} is missing ${key}`)
+        assert.ok(dict[key].trim().length > 0, `${language} has an empty ${key}`)
+      }
+    }
   })
 
   test('both tool-layer knobs are editable, and the form is built from that one list (Q1-G1)', () => {
@@ -13030,9 +13170,9 @@ console.log('\n[A] unit: family section placement (between TOOL_BASH and TOOL_PW
     const seen = []
     const registry = { section: (entry) => seen.push(entry), getSectionOrder: (name) => ({ TOOL_BASH: 1000, TOOL_PWSH: 1010 })[name] }
     packageRow.apply({ systemPrompt: registry })
-    assert.equal(seen.length, 1, 'an intact registry must still get the section')
-    assert.equal(seen[0].name, SHELL_FAMILY_SECTION_NAME)
+    assert.deepEqual(seen.map((entry) => entry.name), [SHELL_FAMILY_SECTION_NAME, 'tool:win-mb-pwsh-policy'], 'an intact registry gets the family guidance and the pwsh policy section')
     assert.equal(seen[0].order, 1005)
+    assert.equal(seen[1].order, 1010.5, 'the policy text follows the pwsh tool section order')
   })
   test('the core row survives a registry whose shape moved', () => {
     // Boot-time regressions: this row also carries the browser half, so an

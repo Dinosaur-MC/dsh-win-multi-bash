@@ -16,7 +16,7 @@ The shipped `cordis.patch.yml` inserts:
 
 | Row | Name | Default | Owns |
 | --- | --- | --- | --- |
-| `win-mb-plugin` | `dsh-win-multi-bash` (bare) | on | `./client` + `./factory`, the `tool:win-mb-bash` prompt section, `guardSandboxTemp` / `tempWatchMs` |
+| `win-mb-plugin` | `dsh-win-multi-bash` (bare) | on | `./client` + `./factory`, the `tool:win-mb-bash` prompt section, `guardSandboxTemp` / `tempWatchMs`, `pwshPolicy` |
 | `win-mb-tool-git` | `.../tool-git-bash` | on | `GitBashExecutor`, its config partition `gitBash` |
 | `win-mb-tool-wsl` | `.../tool-wsl-bash` | **off** | `WslBashExecutor`, `wslBash` |
 | `win-mb-tool-msys2` | `.../tool-msys2-bash` | **off** | `Msys2BashExecutor`, `msys2Bash` |
@@ -69,6 +69,10 @@ The four executors own their argv:
 - the fallback description when the core row is absent (the shared guidance moves into each tool description).
 
 A dialect may also contribute **extra tools** from its one executor (`extraTools`): the ssh row registers `ssh_scp` and `ssh_hosts` this way, so the transfer and the read-only inventory share the row's Config, host registry and connection pool instead of building a second engine.
+
+## The pwsh policy
+
+`lib/pwsh-policy.js` is the core row's scope-aware seam into dsh's own `pwsh`. It registers one conditional prompt section for `prefer`, restricts inherited `pwsh` per agent for `hide` while an alternate shell is visible (and drops the official standalone `tool:pwsh` prompt section for that assembly), and installs one global `tools.guard` fallback for a step captured before the restriction existed. It follows `agent/created`, `agent/disposed`, `tools/change` and `settings/document-updated`; on 0.4 it checks visibility with `tools.getRegistration`, so a PTC root that lists only `run_code` still counts the other shell tools. It neither registers `ctx.shell` nor replaces the base pwsh executor.
 
 ## The prompt section
 

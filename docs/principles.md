@@ -50,7 +50,7 @@ Not-settled notices are detected as **whole lines** shaped like `[...]` (`[outpu
 
 ## 7. Live knobs vs schema knobs
 
-A knob is `.volatile()` when it can apply live: paths, distro, sandbox stance, timeouts, session limits, the self-heal switch. The page edits exactly the volatile projection of each row's `Config` schema; the audit pins the browser field table against the host schemas, so a knob without `.volatile()` cannot silently stay YAML-only.
+A knob is `.volatile()` when it can apply live: paths, distro, sandbox stance, timeouts, session limits, the self-heal switch, `pwshPolicy`. The page edits exactly the volatile projection of each row's `Config` schema; the audit pins the browser field table against the host schemas, so a knob without `.volatile()` cannot silently stay YAML-only.
 
 A knob that shapes the tool's advertised schema needs the row's next load: `enableRunInBackground` (the `run_in_background` argument) and the escalation surface (advertised from the probe verdict). `promoteOnTimeout` is deliberately not on the page: it is a deployment stance, not a live per-call switch.
 
@@ -62,7 +62,7 @@ The form is staged, not live: drafts are written only on Save, fenced by the rev
 
 ## 9. Optional backends must not poison each other
 
-A broken WSL backend leaves `git_bash` fully usable; a missing Git Bash never affects pwsh; a row switched off never probes. The shared prompt section is the only cross-tool coupling, and it is resolved from what is mounted rather than assumed.
+A broken WSL backend leaves `git_bash` fully usable; a missing Git Bash never affects pwsh under the default `pwshPolicy: off`; a row switched off never probes. `pwshPolicy` is an explicit, scope-aware exception: only an agent that can see an alternate shell is asked to prefer it or loses pwsh, and another agent's scope is never changed. The shared family prompt section is the only other cross-tool coupling, and it is resolved from what is mounted rather than assumed.
 
 ## 10. Verification is a verdict, not a report
 

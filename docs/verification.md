@@ -18,6 +18,10 @@ Requires Node `^24.22.3 || >=26.13.1` — the range this package declares, match
 
 On the pinned dsh 0.3.0-rc.1 runtime, the driver passes on both the default and pinned fixtures (`git_bash`, `wsl_bash` and `pwsh` all okay) and the full audit reports **734 passed, 0 failed, 2 skipped**. The same code and tests were copied byte-for-byte to a separate checkout whose `@deepseek-ai/*` packages resolve to dsh **0.4.0-alpha.1**: its driver also passes both fixtures and its audit reports the same **734 passed, 0 failed, 2 skipped**. This is the evidence for the 0.4 line in `engines.dsh`; CI remains pinned to 0.3.0-rc.1.
 
+### Pwsh policy verification (2026-12-28)
+
+For the `pwshPolicy` addition, the pinned dsh 0.3.0-rc.1 runtime and the separate checkout resolving to dsh **0.4.0-alpha.1** both pass the driver on the default and pinned fixtures and the full audit reports **738 passed, 0 failed, 2 skipped**. The same changed files were copied byte-for-byte into the 0.4 checkout; CI remains pinned to 0.3.0-rc.1.
+
 ## `pnpm test` — the driver (a verdict)
 
 ```bash
