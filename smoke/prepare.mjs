@@ -93,7 +93,9 @@ function ensureLink(path, target) {
 /** Run one entry with this repository Node and fail the bootstrap when it fails. */
 function runEntry(label, argv) {
   console.log('\n=== ' + label + ' ===')
-  const result = spawnSync(process.execPath, argv, { stdio: 'inherit' })
+  // Pin the child cwd to the plugin root: fixtures and temp dirs resolve from it even
+  // when the caller invokes this script from another directory.
+  const result = spawnSync(process.execPath, argv, { stdio: 'inherit', cwd: pluginRoot })
   if (result.error) throw result.error
   if (result.status !== 0) throw new Error(label + ' exited with ' + result.status)
 }

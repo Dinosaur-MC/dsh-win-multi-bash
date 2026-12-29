@@ -26,6 +26,10 @@ For the `pwshPolicy` addition, the pinned dsh 0.3.0-rc.1 runtime and the separat
 
 On the pinned dsh 0.3.0-rc.1 runtime, the driver passes on both the default and pinned fixtures (`git_bash`, `wsl_bash` and `pwsh` all okay) and the full audit reports **746 passed, 0 failed, 2 skipped**. The same code and tests were copied byte-for-byte to a separate checkout whose `@deepseek-ai/*` packages resolve to dsh **0.4.0-alpha.1**: its driver also passes both fixtures and its audit reports the same **746 passed, 0 failed, 2 skipped**. This covers the Settings tabs/folded forms and the `pwshPolicy` line; CI remains pinned to 0.3.0-rc.1. The Settings page was also exercised in a live dsh 0.4.0-rc.1 GUI (five served tabs, core default, fold does not leak across rows, leaving the page clears drafts).
 
+### Compatibility verification (2026-12-30)
+
+Against the running dsh 0.4.0-rc.1 baseline, the newly published dsh **0.4.0-rc.2** and **0.4.1-alpha.1** were verified in separate checkouts whose `@deepseek-ai/*` packages resolve to each release: the driver passes on both the default and pinned fixtures (`git_bash`, `wsl_bash` and `pwsh` all okay), and the full audit reports **748 passed, 0 failed, 2 skipped** on both (the pinned 0.3.0-rc.1 runtime reports the same 748/0/2). The rc.2 release changes no plugin-facing source: its upgrade guide only changes POSIX new-text-file permissions (`dsh-util-file-operations`, `dsh-exec-host`), plus client bundle updates. alpha.1 renames the Cordis fiber liveness check from `assertActive()` to `assertLive()` in `dsh-working-directory`; the two terminal approval cases now use one `fakeAgentFiber()` stub that answers both names, so the suite runs unchanged on the 0.3/0.4.0 and 0.4.1-alpha.1 lines. The audit also awaits every async case (the sync `test()` wrapper now rejects async or Promise-returning callbacks), reports PTY worker teardown as named tests, retries transient WSL probe failures, and removes its temporary fixture directories. CI remains pinned to 0.3.0-rc.1.
+
 ## `pnpm test` — the driver (a verdict)
 
 ```bash

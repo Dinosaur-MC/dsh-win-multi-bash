@@ -25,12 +25,16 @@ if (!configPath) throw new Error('usage: node driver.mjs <fixture.yml>')
 
 /** A default distribution that actually answers — not merely a launcher on disk. */
 function hasUsableWsl() {
-  try {
-    const launcher = process.env.DSH_AUDIT_WSL ?? 'wsl.exe'
-    return spawnSync(launcher, ['-e', 'true'], { timeout: 30000, stdio: 'ignore' }).status === 0
-  } catch {
-    return false
+  const launcher = process.env.DSH_AUDIT_WSL ?? 'wsl.exe'
+  // Retry a transient WSL failure (an occasional E_UNEXPECTED) before deciding
+  // there is no usable distribution and skipping the real-WSL command.
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      if (spawnSync(launcher, ['-e', 'true'], { timeout: 30000, stdio: 'ignore' }).status === 0) return true
+    } catch { /* retry */ }
+    if (attempt < 2) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300)
   }
+  return false
 }
 
 const wslUsable = hasUsableWsl()
@@ -58,7 +62,7 @@ try {
     runs: {},
   }
 
-  async function runTool(name, command, callId) {
+  async function runTool(name, command, callId, expected) {
     try {
       const signal = new AbortController().signal
       const id = ToolCallId(callId)
@@ -73,15 +77,19 @@ try {
         .map((block) => block.text)
         .join('')
         .replace(/\r\n/g, '\n')
+      // A settled tool error is still a settled result: fail the driver, never
+      // report ok for an error text or a missing command marker.
+      if (result.isError === true) throw new Error(`smoke: ${name} returned an error: ${text.slice(0, 300)}`)
+      if (!expected.test(text)) throw new Error(`smoke: ${name} output did not match ${expected}: ${text.slice(0, 300)}`)
       report.runs[name] = { ok: true, text: text.slice(0, 200) }
     } catch (error) {
       report.runs[name] = { ok: false, error: String(error?.message ?? error).slice(0, 300) }
     }
   }
 
-  await runTool('git_bash', 'echo git-bash-ok', 'smoke-git-bash')
+  await runTool('git_bash', 'echo git-bash-ok', 'smoke-git-bash', /git-bash-ok/)
   if (wslUsable) {
-    await runTool('wsl_bash', 'echo wsl-ok', 'smoke-wsl-bash')
+    await runTool('wsl_bash', 'echo wsl-ok', 'smoke-wsl-bash', /wsl-ok/)
   } else {
     report.skips.push('wsl_bash: no usable WSL distribution; registration and description were still asserted')
     console.log('… skipping wsl_bash real command: no usable WSL distribution on this host')
@@ -94,10 +102,11 @@ try {
       command: 'echo pwsh-ok',
       signal: new AbortController().signal,
     }))).result()
-    report.runs.pwsh = {
-      ok: result.exitCode === 0,
-      text: result.stdout.text.replace(/\r\n/g, '\n').slice(0, 200),
-    }
+    const pwshText = result.stdout.text.replace(/\r\n/g, '\n')
+    const pwshOk = result.exitCode === 0 && /pwsh-ok/.test(pwshText)
+    report.runs.pwsh = pwshOk
+      ? { ok: true, text: pwshText.slice(0, 200) }
+      : { ok: false, error: `pwsh exited ${result.exitCode}: ${pwshText.slice(0, 200)}` }
   } catch (error) {
     report.runs.pwsh = { ok: false, error: String(error?.message ?? error).slice(0, 300) }
   }

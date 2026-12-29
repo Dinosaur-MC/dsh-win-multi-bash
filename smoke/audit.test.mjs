@@ -143,14 +143,20 @@ process.on('unhandledRejection', (error) => reportAndExit('unhandled rejection',
  * Announce a case this host cannot exercise — and COUNT it: a skip that only prints is a
  * hole in the totals, and one that stays silent (two of them did) is invisible entirely.
  */
-const skip = (message) => {
-  skipped += 1
+const skip = (message, count = 1) => {
+  skipped += count
   console.log(message)
 }
 
 function test(name, fn) {
   try {
-    fn()
+    if (fn?.constructor?.name === 'AsyncFunction')
+      throw new Error('test() is synchronous; use await testAsync(...) for an async test')
+    const returned = fn()
+    if (returned !== null && returned !== undefined && typeof returned.then === 'function') {
+      returned.catch(() => {})
+      throw new Error('test() callback returned a Promise; use await testAsync(...) for an async test')
+    }
     passed += 1
     console.log(`  ✓ ${name}`)
   } catch (error) {
@@ -170,6 +176,18 @@ async function testAsync(name, fn) {
     failures.push({ name, error })
     console.log(`  ✗ ${name}\n      ${String(error?.message ?? error).split('\n').slice(0, 6).join('\n      ')}`)
   }
+}
+
+/**
+ * Minimal stand-in for an Agent's fiber in the terminal approval cases.
+ *
+ * dsh 0.3 through 0.4.0-rc.2 call `fiber.assertActive()`; dsh 0.4.1-alpha.1
+ * renamed it `assertLive()`. The plugin's own code path calls whichever the
+ * installed runtime provides, so the fake must answer BOTH names. Pinning one
+ * breaks the audit on the other runtime line without any plugin defect.
+ */
+function fakeAgentFiber() {
+  return { assertActive() {}, assertLive() {} }
 }
 
 // ── fake ctx / subprocess for executor unit tests ────────────────────────────
@@ -305,11 +323,17 @@ const HAS_WSL = existsSync(WSL_EXE)
  * while the schema/argv cases that merely mention wsl.exe still run.
  */
 const HAS_WSL_DISTRO = HAS_WSL && (() => {
-  try {
-    return spawnSync(WSL_EXE, ['-e', 'true'], { timeout: 30000, stdio: 'ignore' }).status === 0
-  } catch {
-    return false
+  // WSL occasionally answers E_UNEXPECTED for one invocation right after a
+  // burst of wsl.exe calls. Retry the functional probe before deciding a
+  // distribution is absent, otherwise a transient glitch silently skips the
+  // whole WSL coverage block on a host that does have one.
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      if (spawnSync(WSL_EXE, ['-e', 'true'], { timeout: 30000, stdio: 'ignore' }).status === 0) return true
+    } catch { /* retry */ }
+    if (attempt < 2) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300)
   }
+  return false
 })()
 
 // The boot matrix needs this host's checkout and home, plus their MSYS/WSL
@@ -651,12 +675,12 @@ console.log('\n[A] unit: GitBashExecutor (internals hooks)')
     const ex = bareInstance(GitBashExecutor, { config: GitBashExecutor.Config({}) })
     assert.equal(ex.sandboxMode, undefined, 'no mode before the async probe runs')
   })
-  testAsync('resolveSandboxMode(): stance none → undefined (no sandbox advertisement)', async () => {
+  await testAsync('resolveSandboxMode(): stance none → undefined (no sandbox advertisement)', async () => {
     const ex = bareInstance(GitBashExecutor, { config: GitBashExecutor.Config({ sandbox: 'none' }) })
     assert.equal(await ex.resolveSandboxMode(), undefined)
     assert.equal(ex.sandboxMode, undefined)
   })
-  testAsync('resolveSandboxMode(): a live stance edit re-settles the verdict', async () => {
+  await testAsync('resolveSandboxMode(): a live stance edit re-settles the verdict', async () => {
     // A settings save on the Plugins page updates the volatile reference in
     // place through the loader; the reference protocol's writer is the same
     // write, so the test performs it directly.
@@ -669,7 +693,7 @@ console.log('\n[A] unit: GitBashExecutor (internals hooks)')
     ex.internals.probeConfined = () => false
     assert.equal(await ex.resolveSandboxMode(), undefined, 'auto with a failed probe stays unadvertised')
   })
-  testAsync('resolveSandboxMode(): failed probe → undefined, and the probe is memoized', async () => {
+  await testAsync('resolveSandboxMode(): failed probe → undefined, and the probe is memoized', async () => {
     let calls = 0
     const ex = bareInstance(GitBashExecutor, { config: GitBashExecutor.Config({}) })
     ex.internals.probeConfined = () => { calls += 1; return false }
@@ -677,7 +701,7 @@ console.log('\n[A] unit: GitBashExecutor (internals hooks)')
     assert.equal(await ex.resolveSandboxMode(), undefined)
     assert.equal(calls, 1, 'probe cached after first call')
   })
-  testAsync('resolveSandboxMode(): successful probe → policy defaultMode', async () => {
+  await testAsync('resolveSandboxMode(): successful probe → policy defaultMode', async () => {
     const ex = bareInstance(GitBashExecutor, {
       config: GitBashExecutor.Config({}),
       ctx: { sandboxPolicy: { resolve: () => ({ mode: 'read-only', workspaceRoot: 'X' }), defaultMode: 'read-only' } },
@@ -686,7 +710,7 @@ console.log('\n[A] unit: GitBashExecutor (internals hooks)')
     assert.equal(await ex.resolveSandboxMode(), 'read-only')
     assert.equal(ex.sandboxMode, 'read-only', 'the sync getter reads back the settled verdict')
   })
-  testAsync('resolveSandboxMode(): requireSandbox declares the mode even when the probe fails', async () => {
+  await testAsync('resolveSandboxMode(): requireSandbox declares the mode even when the probe fails', async () => {
     const ex = bareInstance(GitBashExecutor, {
       config: GitBashExecutor.Config({ requireSandbox: true }),
       ctx: { sandboxPolicy: { resolve: () => ({ mode: 'read-only', workspaceRoot: 'X' }), defaultMode: 'read-only' } },
@@ -697,7 +721,7 @@ console.log('\n[A] unit: GitBashExecutor (internals hooks)')
   if (!HAS_GIT_BASH) {
     skip('  … skipping real-spawn execute() tests: no Git Bash probed on this host')
   } else {
-  testAsync('execute(): an explicitly unconfined git run reports the fact (sandbox: none)', async () => {
+  await testAsync('execute(): an explicitly unconfined git run reports the fact (sandbox: none)', async () => {
     const ex = bareInstance(GitBashExecutor, {
       ctx: fakeCtx({ subprocess: fakeSubprocess() }),
       config: gitConfig({ sandbox: 'none' }),
@@ -714,7 +738,7 @@ console.log('\n[A] unit: GitBashExecutor (internals hooks)')
   })
   // task-19: a confined failure whose stderr matches NO known signature must
   // report no `denied` at all, and the renderer must say the dialect is unknown.
-  testAsync('execute(): a confined failure with an unmatched signature omits denied and says so', async () => {
+  await testAsync('execute(): a confined failure with an unmatched signature omits denied and says so', async () => {
     const build = (signatures) => {
       const ex = bareInstance(GitBashExecutor, {
         ctx: fakeCtx({
@@ -749,7 +773,7 @@ console.log('\n[A] unit: GitBashExecutor (internals hooks)')
     assert.equal(matched.sandbox.denied, true, 'a matching signature still reports denied: true')
     assert.ok(!renderResult(matched, []).includes('denial dialect'))
   })
-  testAsync('the apply-path probe does not learn the denial dialect; the first confined use does', async () => {
+  await testAsync('the apply-path probe does not learn the denial dialect; the first confined use does', async () => {
     const ex = bareInstance(GitBashExecutor, { ctx: fakeCtx({ subprocess: fakeSubprocess() }), config: gitConfig() })
     ex.runConfinedProbe = async () => true
     const learned = []
@@ -759,7 +783,7 @@ console.log('\n[A] unit: GitBashExecutor (internals hooks)')
     await ex.confinedUsable()
     assert.deepEqual(learned, ['learn'], 'the first confined use learns it before the command runs')
   })
-  testAsync('execute(): confined path stamps sandbox facts (denied=false)', async () => {
+  await testAsync('execute(): confined path stamps sandbox facts (denied=false)', async () => {
     const ex = bareInstance(GitBashExecutor, {
       ctx: fakeCtx({ subprocess: fakeSubprocess() }),
       config: gitConfig(),
@@ -772,7 +796,7 @@ console.log('\n[A] unit: GitBashExecutor (internals hooks)')
     assert.equal(result.exitCode, 0)
     assert.deepEqual(result.sandbox, { mode: 'read-only', denied: false, enforcement: 'full' })
   })
-  testAsync('execute(): denial signature classifies sandbox.denied=true', async () => {
+  await testAsync('execute(): denial signature classifies sandbox.denied=true', async () => {
     const ex = bareInstance(GitBashExecutor, {
       ctx: fakeCtx({ subprocess: fakeSubprocess() }),
       config: gitConfig(),
@@ -784,7 +808,7 @@ console.log('\n[A] unit: GitBashExecutor (internals hooks)')
     const result = await (await ex.execute(ex.resolve({ command: 'x', timeoutMs: 30000, stdoutMaxBytes: 4096, workdir: process.cwd() }))).result()
     assert.equal(result.sandbox.denied, true)
   })
-  testAsync('execute(): a runner failure fails closed instead of re-running unconfined', async () => {
+  await testAsync('execute(): a runner failure fails closed instead of re-running unconfined', async () => {
     if (skipWithoutBwrapUtil('runner-failure classification')) return
     const ex = bareInstance(GitBashExecutor, {
       ctx: fakeCtx({ subprocess: fakeSubprocess() }),
@@ -802,7 +826,7 @@ console.log('\n[A] unit: GitBashExecutor (internals hooks)')
       (error) => /refusing to run unconfined under read-only mode/.test(String(error?.message)) && String(error?.message).includes('danger-full-access'),
     )
   })
-  testAsync('execute(): a runner spawn failure fails closed', async () => {
+  await testAsync('execute(): a runner spawn failure fails closed', async () => {
     const ex = bareInstance(GitBashExecutor, {
       ctx: fakeCtx({ subprocess: fakeSubprocess() }),
       config: gitConfig(),
@@ -816,7 +840,7 @@ console.log('\n[A] unit: GitBashExecutor (internals hooks)')
       (error) => /refusing to run unconfined/.test(String(error?.message)),
     )
   })
-  testAsync('the git confinement probe awaits its child instead of freezing the event loop', async () => {
+  await testAsync('the git confinement probe awaits its child instead of freezing the event loop', async () => {
     // Behaviour, not spelling (Q2-G2-3): this probe runs inside the tool row's
     // `apply` (via resolveSandboxMode), so the invariant is "the loop keeps
     // advancing while it runs" — a source regex would still pass for
@@ -850,7 +874,7 @@ console.log('\n[A] unit: GitBashExecutor (internals hooks)')
     assert.equal(mode, 'read-only', 'the probe verdict still settles on the policy default')
     assert.ok(ticks.length > 0, `a synchronous probe freezes the host event loop (ticks=${ticks.length})`)
   })
-  testAsync('execute(): danger-full-access bypasses confinement with honest facts', async () => {
+  await testAsync('execute(): danger-full-access bypasses confinement with honest facts', async () => {
     const ex = bareInstance(GitBashExecutor, {
       ctx: fakeCtx({ subprocess: fakeSubprocess() }),
       config: gitConfig(),
@@ -860,7 +884,7 @@ console.log('\n[A] unit: GitBashExecutor (internals hooks)')
     assert.equal(result.exitCode, 0)
     assert.deepEqual(result.sandbox, { mode: 'danger-full-access', denied: false })
   })
-  testAsync('execute(): requireSandbox refuses an unconfined run when the probe failed', async () => {
+  await testAsync('execute(): requireSandbox refuses an unconfined run when the probe failed', async () => {
     const ex = bareInstance(GitBashExecutor, {
       ctx: fakeCtx({ subprocess: fakeSubprocess() }),
       config: gitConfig({ requireSandbox: true }),
@@ -1090,7 +1114,7 @@ console.log('\n[A] unit: WslBashExecutor (internals hooks)')
   test('defaultWorkdir() is gone — no consumer compares against a config default any more', () => {
     assert.equal(typeof WslBashExecutor.prototype.defaultWorkdir, 'undefined')
   })
-  testAsync('distro(): an installed wslDistro wins over the probed first entry', async () => {
+  await testAsync('distro(): an installed wslDistro wins over the probed first entry', async () => {
     const ex = bareInstance(WslBashExecutor, { config: WslBashExecutor.Config({ wslDistro: 'Pinned' }) })
     ex.internals.probeDistro = () => ['Pinned', 'Ubuntu-24.04']
     await ex.ensureDistroList()
@@ -1098,7 +1122,7 @@ console.log('\n[A] unit: WslBashExecutor (internals hooks)')
   })
   // A3: a pin this host does not have would fail every command with wsl.exe's own
   // error; the row uses the first listed distro at RUNTIME instead and says so once.
-  testAsync('distro(): an uninstalled wslDistro falls back to the first listed one and warns once', async () => {
+  await testAsync('distro(): an uninstalled wslDistro falls back to the first listed one and warns once', async () => {
     const warnings = []
     const ex = bareInstance(WslBashExecutor, {
       ctx: { logger: { warn: (message) => warnings.push(String(message)) } },
@@ -1112,7 +1136,7 @@ console.log('\n[A] unit: WslBashExecutor (internals hooks)')
     ex.distro()
     assert.equal(warnings.length, 1, 'once per row')
   })
-  testAsync('distro(): probe result cached and used', async () => {
+  await testAsync('distro(): probe result cached and used', async () => {
     let calls = 0
     const ex = bareInstance(WslBashExecutor, { config: WslBashExecutor.Config({}) })
     ex.internals.probeDistro = () => { calls += 1; return 'Ubuntu-24.04' }
@@ -1121,22 +1145,22 @@ console.log('\n[A] unit: WslBashExecutor (internals hooks)')
     assert.equal(ex.distro(), 'Ubuntu-24.04')
     assert.equal(calls, 1)
   })
-  testAsync('ensureBwrapUsable(): auto + failed probe → false (honest degrade)', async () => {
+  await testAsync('ensureBwrapUsable(): auto + failed probe → false (honest degrade)', async () => {
     const ex = bareInstance(WslBashExecutor, { config: WslBashExecutor.Config({}) })
     ex.internals.probeBwrap = () => false
     assert.equal(await ex.ensureBwrapUsable(), false)
   })
-  testAsync('ensureBwrapUsable(): explicit bwrap + failed probe throws loud', async () => {
+  await testAsync('ensureBwrapUsable(): explicit bwrap + failed probe throws loud', async () => {
     const ex = bareInstance(WslBashExecutor, { config: WslBashExecutor.Config({ sandbox: 'bwrap' }) })
     ex.internals.probeBwrap = () => false
     await assert.rejects(() => ex.ensureBwrapUsable(), /bwrap was not found/)
   })
-  testAsync('resolveSandboxMode(): mirrors the sync getter (auto + failed probe → undefined)', async () => {
+  await testAsync('resolveSandboxMode(): mirrors the sync getter (auto + failed probe → undefined)', async () => {
     const ex = bareInstance(WslBashExecutor, { config: WslBashExecutor.Config({}) })
     ex.internals.probeBwrap = () => false
     assert.equal(await ex.resolveSandboxMode(), undefined)
   })
-  testAsync('resolveSandboxMode(): usable bwrap → policy defaultMode', async () => {
+  await testAsync('resolveSandboxMode(): usable bwrap → policy defaultMode', async () => {
     const ex = bareInstance(WslBashExecutor, {
       config: WslBashExecutor.Config({}),
       ctx: { sandboxPolicy: { resolve: () => ({ mode: 'read-only', workspaceRoot: 'X' }), defaultMode: 'read-only' } },
@@ -1271,7 +1295,7 @@ console.log('\n[A] unit: WslBashExecutor (internals hooks)')
   if (!HAS_WSL_DISTRO) {
     skip('  … skipping real-spawn WSL tests: no usable WSL distribution on this host')
   } else {
-  testAsync('execute(): an explicitly unconfined wsl run reports the fact (sandbox: none)', async () => {
+  await testAsync('execute(): an explicitly unconfined wsl run reports the fact (sandbox: none)', async () => {
     const ex = bareInstance(WslBashExecutor, {
       ctx: fakeCtx({ subprocess: fakeSubprocess() }),
       config: WslBashExecutor.Config({ wslPath: WSL_EXE, sandbox: 'none' }),
@@ -1339,7 +1363,7 @@ console.log('\n[A] unit: backend ownership + background-job adapters')
     assert.deepEqual(seen, [['stdout', 0], ['stderr', 0]], 'non-consuming observed readers, not readOutput')
   })
 
-  testAsync('processJob: done resolves with the outcome once the process settles', async () => {
+  await testAsync('processJob: done resolves with the outcome once the process settles', async () => {
     let killed = false
     const proc = {
       status: 'completed',
@@ -1353,28 +1377,28 @@ console.log('\n[A] unit: backend ownership + background-job adapters')
     assert.deepEqual(await hooks.done, { status: 'completed', detail: 'exit code: 0' })
     assert.equal(killed, false)
   })
-  testAsync('processJob: a start throw reports failed with the message', async () => {
+  await testAsync('processJob: a start throw reports failed with the message', async () => {
     const hooks = processJob(async () => { throw new Error('spawn exploded') }, (p) => processOutcome(p))
     assert.deepEqual(await hooks.done, { status: 'failed', detail: 'spawn exploded' })
   })
-  testAsync('processJob: exposes the original launch failure', async () => {
+  await testAsync('processJob: exposes the original launch failure', async () => {
     const failure = Object.assign(new Error('spawn exploded'), { code: 'ENOENT' })
     const hooks = processJob(async () => { throw failure }, (p) => processOutcome(p))
     await hooks.done
     assert.equal(hooks.failure()?.error, failure, 'the job keeps the error the starter threw')
   })
-  testAsync('processJob: a cancel before the spawn is not a launch failure', async () => {
+  await testAsync('processJob: a cancel before the spawn is not a launch failure', async () => {
     const hooks = processJob(async () => { throw new Error('aborted mid-preparation') }, (p) => processOutcome(p))
     hooks.cancel('stop')
     await hooks.done
     assert.equal(hooks.failure(), undefined, 'a killed preparation is not a failed launch')
   })
-  testAsync('processJob: cancel during preparation reports killed', async () => {
+  await testAsync('processJob: cancel during preparation reports killed', async () => {
     const hooks = processJob(async () => { throw new Error('aborted mid-preparation') }, (p) => processOutcome(p))
     hooks.cancel('stop')
     assert.deepEqual(await hooks.done, { status: 'killed', detail: 'aborted mid-preparation' })
   })
-  testAsync('processJob: cancel after the spawn kills the live process', async () => {
+  await testAsync('processJob: cancel after the spawn kills the live process', async () => {
     let killed = false
     let settle
     const donePromise = new Promise((r) => { settle = r })
@@ -1392,7 +1416,7 @@ console.log('\n[A] unit: backend ownership + background-job adapters')
     assert.equal(killed, true, 'the live handle is killed')
     assert.deepEqual(await hooks.done, { status: 'killed', detail: 'signal: SIGTERM' })
   })
-  testAsync('processJob: cancel is idempotent', async () => {
+  await testAsync('processJob: cancel is idempotent', async () => {
     const proc = { status: 'completed', exitCode: 0, signal: null, done: Promise.resolve(), kill: () => {} }
     let kills = 0
     proc.kill = () => { kills += 1 }
@@ -1709,7 +1733,7 @@ console.log('\n[A] unit: job reads carry their loss/sandbox notices; the exporte
       assert.equal(caught?.code, 'INVALID_ARGS', `expected INVALID_ARGS for ${JSON.stringify(args)}`)
     }
   })
-  testAsync('resolveSessionWorkdir: the mutable directory wins, and the legacy reading is byte-identical without it', async () => {
+  await testAsync('resolveSessionWorkdir: the mutable directory wins, and the legacy reading is byte-identical without it', async () => {
     const directory = join(__dirname, '..')
     const other = join(__dirname)
     /** The same canonicalization `resolveSessionWorkdir` applies (dsh-sandbox `canonicalPath`). */
@@ -1881,7 +1905,8 @@ async function runTests(ctx, tests) {
   // actually call wsl_bash; schema/argv/prompt cases still run.
   const runnable = HAS_WSL_DISTRO ? tests : tests.filter(([name]) => !/^wsl_bash:\s/.test(name))
   if (runnable.length !== tests.length) {
-    skip(`  … skipping ${tests.length - runnable.length} wsl_bash case(s): no usable WSL distribution on this host`)
+    const dropped = tests.length - runnable.length
+    skip(`  … skipping ${dropped} wsl_bash case(s): no usable WSL distribution on this host`, dropped)
   }
   const jobs = runnable.map(([name, fn]) => testAsync(name, fn))
   await Promise.all(jobs)
@@ -2753,7 +2778,7 @@ console.log('\n[A] unit + [B] boot: the SSH dialect (remote effects, no local sa
     assert.deepEqual(SSH_TERMINAL_BACKENDS.map((backend) => backend.toolName), ['git_bash', 'wsl_bash', 'msys2_bash'])
   })
 
-  testAsync('a remote run reports remote, and NONE of the borrowed verdicts', async () => {
+  await testAsync('a remote run reports remote, and NONE of the borrowed verdicts', async () => {
     const executor = bareSsh({ sshHost: 'blackhole.invalid' })
     executor.internals = { resolveSshPath: () => winPath('C:', 'OpenSSH', 'ssh.exe') }
     const started = []
@@ -2844,7 +2869,7 @@ console.log('\n[A] unit + [B] boot: the SSH dialect (remote effects, no local sa
     assert.deepEqual(backendKeys, ['sshShell'], 'ssh_shell and ssh_scp read the same partition')
   })
 
-  testAsync('requireSandbox fails closed on a remote dialect, and danger-full-access is the way out', async () => {
+  await testAsync('requireSandbox fails closed on a remote dialect, and danger-full-access is the way out', async () => {
     const demanding = bareSsh({ requireSandbox: true, sshHost: 'h' })
     demanding.openChannel = async () => { throw new Error('this must never dial or spawn') }
     await assert.rejects(
@@ -3123,6 +3148,7 @@ console.log('\n[A] unit + [B] boot: the SSH dialect (remote effects, no local sa
       ])
     } finally {
       if (ctx) await ctx.fiber.dispose()
+      removeFixtureDir(keyDir)
     }
     // OPT-IN: a real round trip needs a reachable host and a credential, so it is
     // never part of the gate. Run it with
@@ -3197,7 +3223,7 @@ console.log('\n[A] unit: the ssh_shell host registry (validation, aliases, defau
     assert.equal(DEFAULT_SHELL_TEMPLATE, undefined)
   })
 
-  test('ssh_hosts inventories the registry read-only, filters in order and never exposes credentials', async () => {
+  await testAsync('ssh_hosts inventories the registry read-only, filters in order and never exposes credentials', async () => {
     const { inventoryHosts, createHostsTool } = await import(libUrl('ssh-shell', 'hosts-tool.js'))
     const base = { approval: 'session', default: false, port: 22 }
     const hosts = [
@@ -3859,7 +3885,7 @@ console.log('\n[A] unit: the ssh_shell remote script builder (POSIX, base64 payl
     )
   })
 
-  test('the cmd-family probe is cached per client, re-probes after replacement, and falls back to posix', async () => {
+  await testAsync('the cmd-family probe is cached per client, re-probes after replacement, and falls back to posix', async () => {
     const { SshShellExecutor } = await import(libUrl('ssh-shell', 'index.js'))
     const executor = Object.create(SshShellExecutor.prototype)
     const probeClient = (output) => {
@@ -9282,7 +9308,7 @@ console.log('\n[A] unit: the ssh row\'s hosts.test endpoint and the host probe')
     assert.equal(channel.live, 1)
     assert.deepEqual(await channel.handler('hosts.list', {}), { ok: true, endpoint: 'hosts.list' })
   })
-  test('the probe refuses an invalid row and an unreadable key as CONFIG, naming the host', async () => {
+  await testAsync('the probe refuses an invalid row and an unreadable key as CONFIG, naming the host', async () => {
     const invalid = await probeHost({ alias: 'bad alias', host: 'h', user: 'u', keyPath: 'k' }, { env: {} })
     assert.equal(invalid.ok, false)
     assert.equal(invalid.phase, 'config')
@@ -9295,7 +9321,7 @@ console.log('\n[A] unit: the ssh row\'s hosts.test endpoint and the host probe')
     assert.doesNotMatch(noKey.message, /passphrase/i)
   })
 
-  test('the probe refuses a non-regular key file and an oversized key BEFORE reading it', async () => {
+  await testAsync('the probe refuses a non-regular key file and an oversized key BEFORE reading it', async () => {
     const { mkdirSync, rmSync, writeFileSync } = await import('node:fs')
     const dir = path.join('.temp', 'probe-audit-keys')
     rmSync(dir, { recursive: true, force: true })
@@ -9312,7 +9338,7 @@ console.log('\n[A] unit: the ssh row\'s hosts.test endpoint and the host probe')
     assert.match(oversized.message, /read cap is 1048576/)
   })
 
-  test('the probe refuses an over-cap connectTimeoutMs without dialing, and clamps its deadline', async () => {
+  await testAsync('the probe refuses an over-cap connectTimeoutMs without dialing, and clamps its deadline', async () => {
     let dialed = false
     class CountingClient { constructor() { dialed = true } }
     const capped = await probeHost({ alias: 'prod', host: 'h.example', user: 'u', keyPath: PROBE_KEY, connectTimeoutMs: 400000 }, { Client: CountingClient, env: {} })
@@ -9336,7 +9362,7 @@ console.log('\n[A] unit: the ssh row\'s hosts.test endpoint and the host probe')
     assert.match(closed.message, /closed before it was ready/)
   })
 
-  test('the probe hangs up on success, carrying the verifier fingerprint and warning', async () => {
+  await testAsync('the probe hangs up on success, carrying the verifier fingerprint and warning', async () => {
     class ReadyClient {
       constructor() { this.ended = false; this.events = {}; ReadyClient.last = this }
       once(event, handler) { this.events[event] = handler; return this }
@@ -9363,7 +9389,7 @@ console.log('\n[A] unit: the ssh row\'s hosts.test endpoint and the host probe')
     assert.equal(client.ended, true, 'the client is closed on success')
   })
 
-  test('the probe fails closed and classifies auth, host-key, credential, close and deadline failures', async () => {
+  await testAsync('the probe fails closed and classifies auth, host-key, credential, close and deadline failures', async () => {
     class FailingClient {
       constructor(mode) { this.mode = mode; this.ended = false; this.ends = 0; this.events = {}; FailingClient.last = this }
       once(event, handler) { this.events[event] = handler; return this }
@@ -9506,55 +9532,59 @@ console.log('\n[B] boot integration: the terminal row over a REAL PTY (state mus
 
   await testAsync('the row entries load without ssh2; terminal has no hosts endpoints and the ssh route names the missing transport', async () => {
     const dir = mkdtempSync(join(process.cwd(), '.temp', 'no-ssh2-'))
-    const loaderPath = join(dir, 'loader.mjs')
-    writeFileSync(loaderPath, [
-      'export async function resolve(specifier, context, nextResolve) {',
-      "  if (specifier === 'ssh2' || specifier.startsWith('ssh2/')) {",
-      "    const error = new Error(\"Cannot find package 'ssh2' imported from \" + context.parentURL)",
-      "    error.code = 'ERR_MODULE_NOT_FOUND'",
-      '    throw error',
-      '  }',
-      '  return nextResolve(specifier, context)',
-      '}',
-      '',
-    ].join('\n'))
-    const entries = ['lib/index.js', 'lib/tool-bash/types/git-bash.js', 'lib/tool-bash/types/wsl-bash.js', 'lib/tool-bash/types/msys2-bash.js', 'lib/tool-bash/types/terminal.js', 'lib/tool-bash/types/ssh-shell.js'].map((path) => pathToFileURL(join(lib, '..', path)).href)
-    const hostsRouteUrl = pathToFileURL(join(lib, 'ssh-shell', 'hosts-route.js')).href
-    const childPath = join(dir, 'child.mjs')
-    writeFileSync(childPath, [
-      "import Module from 'node:module'",
-      'const originalLoad = Module._load',
-      'Module._load = function (request) {',
-      "  if (request === 'ssh2') {",
-      "    const error = new Error(\"Cannot find package 'ssh2' imported from a dependency\")",
-      "    error.code = 'ERR_MODULE_NOT_FOUND'",
-      '    throw error',
-      '  }',
-      '  return originalLoad.apply(this, arguments)',
-      '}',
-      `const entries = ${JSON.stringify(entries)}`,
-      `const hostsRouteUrl = ${JSON.stringify(hostsRouteUrl)}`,
-      'for (const entry of entries) await import(entry)',
-      "const { createSessionDispatch } = await import(entries[4])",
-      "const sessions = { listAll: () => [], list: () => [], tail: () => '', clearFinished: () => 0, stop: async () => false }",
-      "const host = { alias: 'prod', user: 'me', host: 'host.example.com', port: 22, keyPath: 'C:/Users/me/id_ed25519' }",
-      "const terminalHost = await createSessionDispatch(sessions)('hosts.test', { host })",
-      "const terminalScope = await createSessionDispatch(sessions)('hosts.approvalScope', { callId: 'c1', scope: 'once' })",
-      "const hostsRoute = await import(hostsRouteUrl)",
-      "const hostsResult = await hostsRoute.createHostsDispatch()('hosts.test', { host })",
-      "console.log(JSON.stringify({ loaded: entries.length, terminalHost, terminalScope, hostsResult }))",
-    ].join('\n'))
-    const run = spawnSync(process.execPath, ['--experimental-loader', pathToFileURL(loaderPath).href, childPath], { cwd: process.cwd(), encoding: 'utf8', timeout: 30000 })
-    assert.equal(run.status, 0, run.stderr + '\\n' + run.stdout)
-    const out = JSON.parse(run.stdout.trim().split('\\n').at(-1))
-    assert.equal(out.loaded, 6, 'every row entry imports without ssh2')
-    assert.equal(out.terminalHost.ok, false, 'the terminal dispatcher has no hosts.test endpoint')
-    assert.equal(out.terminalHost.error.code, 'terminal/unknown-endpoint')
-    assert.equal(out.terminalScope.ok, false, 'the terminal dispatcher has no hosts.approvalScope endpoint')
-    assert.equal(out.terminalScope.error.code, 'terminal/unknown-endpoint')
-    assert.equal(out.hostsResult.ok, false, 'the ssh route still loads and names the missing transport')
-    assert.equal(out.hostsResult.error.phase, 'config')
-    assert.match(out.hostsResult.error.message, /ssh2 is not installed for this deployment/)
+    try {
+      const loaderPath = join(dir, 'loader.mjs')
+      writeFileSync(loaderPath, [
+        'export async function resolve(specifier, context, nextResolve) {',
+        "  if (specifier === 'ssh2' || specifier.startsWith('ssh2/')) {",
+        "    const error = new Error(\"Cannot find package 'ssh2' imported from \" + context.parentURL)",
+        "    error.code = 'ERR_MODULE_NOT_FOUND'",
+        '    throw error',
+        '  }',
+        '  return nextResolve(specifier, context)',
+        '}',
+        '',
+      ].join('\n'))
+      const entries = ['lib/index.js', 'lib/tool-bash/types/git-bash.js', 'lib/tool-bash/types/wsl-bash.js', 'lib/tool-bash/types/msys2-bash.js', 'lib/tool-bash/types/terminal.js', 'lib/tool-bash/types/ssh-shell.js'].map((path) => pathToFileURL(join(lib, '..', path)).href)
+      const hostsRouteUrl = pathToFileURL(join(lib, 'ssh-shell', 'hosts-route.js')).href
+      const childPath = join(dir, 'child.mjs')
+      writeFileSync(childPath, [
+        "import Module from 'node:module'",
+        'const originalLoad = Module._load',
+        'Module._load = function (request) {',
+        "  if (request === 'ssh2') {",
+        "    const error = new Error(\"Cannot find package 'ssh2' imported from a dependency\")",
+        "    error.code = 'ERR_MODULE_NOT_FOUND'",
+        '    throw error',
+        '  }',
+        '  return originalLoad.apply(this, arguments)',
+        '}',
+        `const entries = ${JSON.stringify(entries)}`,
+        `const hostsRouteUrl = ${JSON.stringify(hostsRouteUrl)}`,
+        'for (const entry of entries) await import(entry)',
+        "const { createSessionDispatch } = await import(entries[4])",
+        "const sessions = { listAll: () => [], list: () => [], tail: () => '', clearFinished: () => 0, stop: async () => false }",
+        "const host = { alias: 'prod', user: 'me', host: 'host.example.com', port: 22, keyPath: 'C:/Users/me/id_ed25519' }",
+        "const terminalHost = await createSessionDispatch(sessions)('hosts.test', { host })",
+        "const terminalScope = await createSessionDispatch(sessions)('hosts.approvalScope', { callId: 'c1', scope: 'once' })",
+        "const hostsRoute = await import(hostsRouteUrl)",
+        "const hostsResult = await hostsRoute.createHostsDispatch()('hosts.test', { host })",
+        "console.log(JSON.stringify({ loaded: entries.length, terminalHost, terminalScope, hostsResult }))",
+      ].join('\n'))
+      const run = spawnSync(process.execPath, ['--experimental-loader', pathToFileURL(loaderPath).href, childPath], { cwd: process.cwd(), encoding: 'utf8', timeout: 30000 })
+      assert.equal(run.status, 0, run.stderr + '\\n' + run.stdout)
+      const out = JSON.parse(run.stdout.trim().split('\\n').at(-1))
+      assert.equal(out.loaded, 6, 'every row entry imports without ssh2')
+      assert.equal(out.terminalHost.ok, false, 'the terminal dispatcher has no hosts.test endpoint')
+      assert.equal(out.terminalHost.error.code, 'terminal/unknown-endpoint')
+      assert.equal(out.terminalScope.ok, false, 'the terminal dispatcher has no hosts.approvalScope endpoint')
+      assert.equal(out.terminalScope.error.code, 'terminal/unknown-endpoint')
+      assert.equal(out.hostsResult.ok, false, 'the ssh route still loads and names the missing transport')
+      assert.equal(out.hostsResult.error.phase, 'config')
+      assert.match(out.hostsResult.error.message, /ssh2 is not installed for this deployment/)
+    } finally {
+      removeFixtureDir(dir)
+    }
   })
   test('the terminal module graph never reaches ssh-shell or ssh2', () => {
     const seen = new Set()
@@ -9610,7 +9640,7 @@ console.log('\n[B] boot integration: the terminal row over a REAL PTY (state mus
     assert.equal(createRouteAdmission({})({}, null), 503)
   })
 
-  test('the terminal route keeps /win-mb and the ssh route owns /win-mb-ssh', async () => {
+  await testAsync('the terminal route keeps /win-mb and the ssh route owns /win-mb-ssh', async () => {
     const { registerHostsRoute, HOSTS_ROUTE_PATH } = await import(libUrl('ssh-shell', 'hosts-route.js'))
     const { registerSessionRoute } = await import(libUrl('tool-bash', 'types', 'terminal.js'))
     assert.equal(HOSTS_ROUTE_PATH, '/win-mb-ssh')
@@ -9738,15 +9768,18 @@ console.log('\n[B] boot integration: the terminal row over a REAL PTY (state mus
       })
     } finally {
       if (ctx) await ctx.fiber.dispose()
+    }
+    await testAsync('the terminal fixture releases its ConPTY worker', async () => {
       // The PTY provider kills the shell, but node-pty's Windows ConPTY "conout"
       // worker thread outlives the kill for a moment: measured here, a MessagePort
       // was still live right after the first close and cleared only later in the run.
       // Waiting for it is TEARDOWN, not a correctness sleep — every session is already
       // closed above — and failing (not quietly continuing) means a genuinely stuck
       // worker is named instead of turning into a hung suite on another machine.
-      const settled = await waitForPtyTeardown(10000)
+      // The limit leaves headroom for a busy CI runner doing other work at the same time.
+      const settled = await waitForPtyTeardown(30000)
       assert.ok(settled, 'a terminal PTY worker outlived its close/dispose; live handles: ' + process.getActiveResourcesInfo().join(','))
-    }
+    })
     let strict
     try {
       strict = await bootFixture(TERMINAL_FIXTURE_ROWS(['defaultShell: git_bash', 'allowUnconfined: false', 'maxSessions: 1']), 'terminal-unconfined-off.yml')
@@ -9837,7 +9870,7 @@ console.log('\n[B] boot integration: the terminal row over a REAL PTY (state mus
         const withdraw = strict.provide('approval', { request: async (request) => { requests.push(request); return answer } })
         const definition = strict.tools.get('terminal')
         const session = { id: 'approval-session', header: { cwd: process.cwd() }, inheritedEventCount: 0, seq: 0, snapshotEvents: () => [], append() {} }
-        const agent = { id: 'approval-agent', session, ctx: { fiber: { assertActive() {} } } }
+        const agent = { id: 'approval-agent', session, ctx: { fiber: fakeAgentFiber() } }
         const signal = new AbortController().signal
         const call = (args, callId) => definition.execute(args, { agent, callId, signal })
         const opened = []
@@ -9877,7 +9910,7 @@ console.log('\n[B] boot integration: the terminal row over a REAL PTY (state mus
         const withdraw = strict.provide('approval', { request: async (request) => { requests.push(request); return 'allowed-once' } })
         const definition = strict.tools.get('terminal')
         const session = { id: 'capacity-session', header: { cwd: process.cwd() }, inheritedEventCount: 0, seq: 0, snapshotEvents: () => [], append() {} }
-        const agent = { id: 'capacity-agent', session, ctx: { fiber: { assertActive() {} } } }
+        const agent = { id: 'capacity-agent', session, ctx: { fiber: fakeAgentFiber() } }
         const signal = new AbortController().signal
         const call = (args, callId) => definition.execute(args, { agent, callId, signal })
         let opened
@@ -9898,9 +9931,11 @@ console.log('\n[B] boot integration: the terminal row over a REAL PTY (state mus
       })
     } finally {
       if (strict) await strict.fiber.dispose()
-      const settled = await waitForPtyTeardown(10000)
-      assert.ok(settled, 'a terminal PTY worker outlived the strict fixture; live handles: ' + process.getActiveResourcesInfo().join(','))
     }
+    await testAsync('the strict terminal fixture releases its ConPTY worker', async () => {
+      const settled = await waitForPtyTeardown(30000)
+      assert.ok(settled, 'a terminal PTY worker outlived the strict fixture; live handles: ' + process.getActiveResourcesInfo().join(','))
+    })
   }
 }
 
@@ -10405,7 +10440,7 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     }
   })
 
-  test('every row\'s page lists exactly the host\'s volatile projection, in schema order', async () => {
+  await testAsync('every row\'s page lists exactly the host\'s volatile projection, in schema order', async () => {
     // The expected row list is the registry's (S1/S3): a dialect added without
     // regenerating this block fails on the byte comparison, and a row order that
     // drifted from the composition fails here.
@@ -11998,7 +12033,7 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     return { begin: (render) => { renderFn = render; hooks.length = 0; refs.length = 0; cursor = 0; refCursor = 0 }, mount: () => { cursor = 0; refCursor = 0; return renderFn() }, internals: captured }
   }
 
-  test('a learned host key warning is shown with the success line', async () => {
+  await testAsync('a learned host key warning is shown with the success line', async () => {
     const stateful = makeStatefulHostClient()
     const row = blankHostRow()
     row.alias = 'prod'; row.host = 'h.example'; row.user = 'u'; row.keyPath = 'k'
@@ -12014,7 +12049,7 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     assert.match(text, /Host key note: the host key was learned, not matched/)
   })
 
-  test('a test answer that arrives after an edit is discarded (generation guard)', async () => {
+  await testAsync('a test answer that arrives after an edit is discarded (generation guard)', async () => {
     const stateful = makeStatefulHostClient()
     let resolveProbe
     const pending = new Promise((resolve) => { resolveProbe = resolve })
@@ -12036,7 +12071,7 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     assert.equal(nodes.some((node) => node.props?.role === 'status'), false)
   })
 
-  test('Reset invalidates an in-flight test; a late answer never repopulates the row', async () => {
+  await testAsync('Reset invalidates an in-flight test; a late answer never repopulates the row', async () => {
     const stateful = makeStatefulHostClient()
     let resolveProbe
     const pending = new Promise((resolve) => { resolveProbe = resolve })
@@ -12343,7 +12378,7 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     return seam
   }
 
-  test('the SSH approval matcher claims ONLY ssh_shell / ssh_scp pending approvals', async () => {
+  await testAsync('the SSH approval matcher claims ONLY ssh_shell / ssh_scp pending approvals', async () => {
     const { sshApprovalMatch, APPROVAL_GATED_TOOL_NAMES } = internals
     // The generated list IS the host registry's gate list: a rename reddens here.
     const registry = await import(libUrl('tool-bash', 'types', 'registry.js'))
@@ -12633,7 +12668,7 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     settleAnswer('allowed-once')
   })
 
-  test('a REJECTED answer re-enables the card instead of reporting it settled', async () => {
+  await testAsync('a REJECTED answer re-enables the card instead of reporting it settled', async () => {
     const react = makeStatefulReact()
     const seam = makeClientInstance(react, { Button: 'Button', StateDot: 'StateDot', Checkbox: 'Checkbox' })
     const answered = []
@@ -12670,7 +12705,7 @@ console.log('\n[A] unit: web client half (the Plugins page row form)')
     assert.match(text, /could not be delivered/, 'the synchronous failure is visible')
     assert.deepEqual(answered, ['rejected'], 'the first action is Reject now, and its throw is still handled')
   })
-  test('a RESOLVED answer settles the card and ignores later clicks', async () => {
+  await testAsync('a RESOLVED answer settles the card and ignores later clicks', async () => {
     const react = makeStatefulReact()
     const seam = makeClientInstance(react, { Button: 'Button', StateDot: 'StateDot', Checkbox: 'Checkbox' })
     const answered = []
