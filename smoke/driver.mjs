@@ -15,29 +15,16 @@
  * Usage: node driver.mjs <fixture.yml>
  */
 
-import { spawnSync } from 'node:child_process'
 
 import { boot, resolveConfigPath } from '@deepseek-ai/dsh-app-boot'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
+import { probeUsableWsl } from './shared/wsl-probe.mjs'
 
 const configPath = process.argv[2]
 if (!configPath) throw new Error('usage: node driver.mjs <fixture.yml>')
 
 /** A default distribution that actually answers — not merely a launcher on disk. */
-function hasUsableWsl() {
-  const launcher = process.env.DSH_AUDIT_WSL ?? 'wsl.exe'
-  // Retry a transient WSL failure (an occasional E_UNEXPECTED) before deciding
-  // there is no usable distribution and skipping the real-WSL command.
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    try {
-      if (spawnSync(launcher, ['-e', 'true'], { timeout: 30000, stdio: 'ignore' }).status === 0) return true
-    } catch { /* retry */ }
-    if (attempt < 2) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300)
-  }
-  return false
-}
-
-const wslUsable = hasUsableWsl()
+const wslUsable = probeUsableWsl(process.env.DSH_AUDIT_WSL ?? 'wsl.exe')
 
 const ctx = await boot('dsh-win-multi-bash-smoke', resolveConfigPath(configPath, undefined))
 try {
